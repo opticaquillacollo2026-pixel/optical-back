@@ -1,9 +1,20 @@
+// La BD guarda hora de Bolivia sin zona horaria. Fijarla aquí da el mismo resultado
+// en cualquier servidor (Render usa UTC y mostraba las horas 4 h antes).
+process.env.TZ = "America/La_Paz";
+
 const express = require("express");
 const cors = require("cors");
 const { connectDB } = require("./db");
 const { createServer } = require('http'); // <-- NUEVO
 const { initSocket } = require('./src/socket');
+if (!process.env.JWT_SECRET) {
+  console.error("Falta la variable de entorno JWT_SECRET. El servidor no puede iniciar.");
+  process.exit(1);
+}
+
 const app = express();
+// Render pone un proxy delante: necesario para conocer la IP real del cliente.
+app.set("trust proxy", 1);
 const server = createServer(app);
 const allowedOrigins = [
   "http://localhost:8080",
@@ -15,22 +26,20 @@ const corsOptions = {
   origin: function (origin, callback) {
     if (!origin) return callback(null, true);
 
-    if (
-      allowedOrigins.some((allowedOrigin) =>
-        origin.includes(allowedOrigin.replace(/https?:\/\//, "")),
-      )
-    ) {
+    // Comparación exacta: con "includes" pasaban dominios como "sitio.com.malo.com".
+    if (allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
 
     const msg = `El origen ${origin} no tiene permiso de acceso.`;
-    return callback(new Error(msg), false);
+    console.warn(msg);
+    return callback(null, false);
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
 };
-const io = initSocket(server);
+const io = initSocket(server, allowedOrigins);
 app.use(cors(corsOptions));
 
 app.options("*", cors(corsOptions));

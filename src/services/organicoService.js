@@ -1,5 +1,13 @@
 // src/services/organicoService.js
-const { query } = require("../../db");
+const { query, withTransaction } = require("../../db");
+
+// Un orgánico solo puede modificarse desde su propio negocio.
+const FILTRO_NEGOCIO = `
+      AND ($2::boolean OR id_negocio IN (
+        SELECT t.id_negocio FROM usuario_tienda ut
+        INNER JOIN tienda t ON t.id_tienda = ut.id_tienda
+        WHERE ut.id_usuario = $3 AND t.estado = 'activo'
+      ))`;
 
 const getOrganicos = async (userId, userRole, negocioId = null) => {
   try {
@@ -104,7 +112,7 @@ const getOrganicos = async (userId, userRole, negocioId = null) => {
   }
 };
 
-const createOrganico = async (userId, userRole, data) => {
+const createOrganico = (userId, userRole, data) => withTransaction(async () => {
   try {
     const { nombre, tipo, rangos } = data;
 
@@ -204,9 +212,9 @@ const createOrganico = async (userId, userRole, data) => {
     console.error("Error en createOrganico:", error);
     throw new Error(error.message || "Error al crear el orgánico");
   }
-};
+});
 
-const updateOrganico = async (userId, userRole, organicoId, data) => {
+const updateOrganico = (userId, userRole, organicoId, data) => withTransaction(async () => {
   try {
     const { nombre, tipo, rangos } = data;
 
@@ -219,10 +227,10 @@ const updateOrganico = async (userId, userRole, organicoId, data) => {
     const checkQuery = `
       SELECT id_organico, id_negocio
       FROM organico 
-      WHERE id_organico = $1 AND estado = 'activo'
+      WHERE id_organico = $1 AND estado = 'activo'${FILTRO_NEGOCIO}
     `;
 
-    const checkResult = await query(checkQuery, [organicoId]);
+    const checkResult = await query(checkQuery, [organicoId, userRole === 'Spider Admin', userId]);
 
     if (checkResult.rows.length === 0) {
       throw new Error("Orgánico no encontrado o fue eliminado");
@@ -293,7 +301,7 @@ const updateOrganico = async (userId, userRole, organicoId, data) => {
     console.error("Error en updateOrganico:", error);
     throw new Error(error.message || "Error al actualizar el orgánico");
   }
-};
+});
 
 const deleteOrganico = async (userId, userRole, organicoId) => {
   try {
@@ -304,10 +312,10 @@ const deleteOrganico = async (userId, userRole, organicoId) => {
     const checkQuery = `
       SELECT id_organico 
       FROM organico 
-      WHERE id_organico = $1 AND estado = 'activo'
+      WHERE id_organico = $1 AND estado = 'activo'${FILTRO_NEGOCIO}
     `;
 
-    const checkResult = await query(checkQuery, [organicoId]);
+    const checkResult = await query(checkQuery, [organicoId, userRole === 'Spider Admin', userId]);
 
     if (checkResult.rows.length === 0) {
       throw new Error("Orgánico no encontrado o ya fue eliminado");

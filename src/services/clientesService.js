@@ -1,5 +1,5 @@
 // src/services/clientesService.js
-const { query } = require("../../db");
+const { query, withTransaction } = require("../../db");
 
 // ============================================
 // HELPERS
@@ -209,8 +209,7 @@ const getClienteById = async (id, negocioId) => {
   }
 };
 
-const createCliente = async (data, negocioId) => {
-  const client = await query("BEGIN");
+const createCliente = (data, negocioId) => withTransaction(async () => {
   try {
     const personaResult = await query(
       `
@@ -240,21 +239,17 @@ const createCliente = async (data, negocioId) => {
       [idPersona, negocioId, data.carnet.trim()]
     );
 
-    await query("COMMIT");
-
     return await getClienteById(idPersona, negocioId);
   } catch (error) {
-    await query("ROLLBACK");
     console.error("Error en createCliente service:", error);
     if (error.code === "23505") {
       throw new Error("Ya existe un cliente con ese carnet en este negocio");
     }
     throw new Error(error.message || "Error al crear cliente");
   }
-};
+});
 
-const updateCliente = async (id, data, negocioId) => {
-  const client = await query("BEGIN");
+const updateCliente = (id, data, negocioId) => withTransaction(async () => {
   try {
     const checkResult = await query(
       `SELECT id_persona FROM persona_negocio WHERE id_persona = $1 AND id_negocio = $2`,
@@ -297,18 +292,15 @@ const updateCliente = async (id, data, negocioId) => {
       );
     }
 
-    await query("COMMIT");
-
     return await getClienteById(id, negocioId);
   } catch (error) {
-    await query("ROLLBACK");
     console.error("Error en updateCliente service:", error);
     if (error.code === "23505") {
       throw new Error("Ya existe un cliente con ese carnet en este negocio");
     }
     throw new Error(error.message || "Error al actualizar cliente");
   }
-};
+});
 
 const deleteCliente = async (id, negocioId) => {
   try {

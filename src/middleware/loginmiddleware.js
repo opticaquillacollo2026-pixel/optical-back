@@ -1,6 +1,7 @@
 // src/middleware/loginmiddleware.js
 const jwt = require("jsonwebtoken");
 const db = require("../../db");
+const { verificarAmbito } = require("./tenantmiddleware");
 
 const authenticate = async (req, res, next) => {
   try {
@@ -34,10 +35,7 @@ const authenticate = async (req, res, next) => {
     }
 
     // 4. Verificar y decodificar el token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || "opticavision-secret-key-2024");
-
-    console.log("=== [Middleware] Token decodificado ===");
-    console.log("decoded:", decoded);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
     // 5. Obtener el ID del usuario (puede estar en diferentes campos)
     const userId = decoded.id_usuario || decoded.userId || decoded.id;
@@ -137,9 +135,24 @@ const authenticate = async (req, res, next) => {
     console.log("tiendaId:", req.user.tiendaId);
     console.log("rol:", req.user.rol_nombre);
 
+    // 10. No permitir negocioId / tiendaId de otro negocio
+    await verificarAmbito(req);
+
     next();
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
+
     console.error("Authentication error:", error);
+
+    // Un fallo de base de datos no significa sesión inválida: no cerrar la sesión.
+    if (!["TokenExpiredError", "JsonWebTokenError", "NotBeforeError"].includes(error.name)) {
+      return res.status(503).json({
+        success: false,
+        message: "Servicio no disponible temporalmente. Inténtalo de nuevo.",
+      });
+    }
 
     let errorMessage = "Authentication failed";
     if (error.name === "TokenExpiredError") {

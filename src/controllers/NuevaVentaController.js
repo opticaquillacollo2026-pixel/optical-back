@@ -296,8 +296,9 @@ const registrarVenta = async (req, res) => {
       const clienteGenericoResult = await query(
         `
         SELECT id_persona FROM persona 
-        WHERE nombre = 'Venta' AND apellido = 'Sin Cliente' 
+        WHERE UPPER(nombre) = 'VENTA' AND UPPER(apellido) = 'SIN CLIENTE' 
         AND id_tipo_cliente IS NULL
+        ORDER BY id_persona
         LIMIT 1
         `,
         []

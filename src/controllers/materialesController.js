@@ -180,7 +180,7 @@ const createMaterial = async (req, res) => {
 const updateMaterial = async (req, res) => {
   try {
     const { id } = req.params;
-    const data = req.body;
+    const data = { ...req.body, userId: req.user.id_usuario };
     const negocioId = data.negocioId;
 
     console.log("🔍 updateMaterial - id:", id, "negocioId:", negocioId);
@@ -269,7 +269,9 @@ const deleteMaterial = async (req, res) => {
 
 const addStock = async (req, res) => {
   try {
-    const { materialId, tiendaId, cantidad, negocioId, userId } = req.body;
+    const { materialId, tiendaId, cantidad, negocioId } = req.body;
+    // El autor del movimiento es quien inició sesión, no lo que envíe el cliente.
+    const userId = req.user.id_usuario;
 
     console.log("🔍 addStock - materialId:", materialId, "tiendaId:", tiendaId, "cantidad:", cantidad, "negocioId:", negocioId, "userId:", userId);
 
@@ -341,7 +343,9 @@ const addStock = async (req, res) => {
 
 const transferStock = async (req, res) => {
   try {
-    const { materialId, tiendaOrigen, tiendaDestino, cantidad, negocioId, userId } = req.body;
+    const { materialId, tiendaOrigen, tiendaDestino, cantidad, negocioId } = req.body;
+    // El autor del movimiento es quien inició sesión, no lo que envíe el cliente.
+    const userId = req.user.id_usuario;
 
     console.log("🔍 transferStock - materialId:", materialId, "origen:", tiendaOrigen, "destino:", tiendaDestino, "cantidad:", cantidad, "negocioId:", negocioId, "userId:", userId);
 

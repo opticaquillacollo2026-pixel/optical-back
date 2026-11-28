@@ -1,5 +1,5 @@
 // src/services/usuariosService.js
-const { query } = require("../../db");
+const { query, withTransaction } = require("../../db");
 const bcrypt = require("bcrypt");
 
 // ============================================
@@ -80,7 +80,7 @@ const getPermissionsForUser = async (userId, roleId) => {
 // USUARIOS - CORREGIDO
 // ============================================
 
-const getUsers = async (tiendaId, negocioId) => {
+const getUsers = async (tiendaId, negocioId, negocios = null) => {
   try {
     let queryText = `
       SELECT 
@@ -103,7 +103,7 @@ const getUsers = async (tiendaId, negocioId) => {
     const params = [];
 
     // Si hay filtros de tienda o negocio, aplicarlos
-    if (tiendaId || negocioId) {
+    if (tiendaId || negocioId || negocios) {
       queryText += ` AND u.id_usuario IN (
         SELECT DISTINCT ut.id_usuario 
         FROM usuario_tienda ut
@@ -119,6 +119,11 @@ const getUsers = async (tiendaId, negocioId) => {
       if (negocioId) {
         queryText += ` AND t.id_negocio = $${params.length + 1}`;
         params.push(negocioId);
+      }
+
+      if (negocios) {
+        queryText += ` AND t.id_negocio = ANY($${params.length + 1}::int[])`;
+        params.push(negocios);
       }
       
       queryText += ` )`;
@@ -245,7 +250,7 @@ const getUserById = async (userId) => {
   }
 };
 
-const updateUser = async (userId, userData) => {
+const updateUser = (userId, userData) => withTransaction(async () => {
   try {
     const {
       name,
@@ -334,6 +339,8 @@ const updateUser = async (userId, userData) => {
         const statusMap = {
           'active': 'activo',
           'inactive': 'inactivo',
+          'activo': 'activo',
+          'inactivo': 'inactivo',
         };
         updates.push(`estado = $${paramCount}`);
         params.push(statusMap[status] || 'inactivo');
@@ -361,13 +368,13 @@ const updateUser = async (userId, userData) => {
     // Actualizar tiendas
     if (tiendaIds !== undefined || tiendaId !== undefined) {
       const tiendasAsignar = tiendaIds && tiendaIds.length > 0 
-        ? tiendaIds.filter(id => id && id.trim() !== "") 
-        : (tiendaId && tiendaId.trim() !== "" ? [tiendaId] : []);
+        ? tiendaIds.filter(id => id && String(id).trim() !== "") 
+        : (tiendaId && String(tiendaId).trim() !== "" ? [tiendaId] : []);
 
       await query('DELETE FROM usuario_tienda WHERE id_usuario = $1', [userId]);
 
       for (const tid of tiendasAsignar) {
-        if (tid && tid.trim() !== "") {
+        if (tid && String(tid).trim() !== "") {
           await query(
             `INSERT INTO usuario_tienda (id_usuario, id_tienda) VALUES ($1, $2)`,
             [userId, tid]
@@ -416,7 +423,7 @@ const updateUser = async (userId, userData) => {
     console.error("Error en updateUser:", error);
     throw error;
   }
-};
+});
 
 const deleteUser = async (userId) => {
   try {
@@ -470,7 +477,7 @@ const toggleUserStatus = async (userId) => {
   }
 };
 
-const updateUserPermissions = async (userId, granted, revoked) => {
+const updateUserPermissions = (userId, granted, revoked) => withTransaction(async () => {
   try {
     const userCheck = await query(
       'SELECT id_usuario, id_rol FROM usuario WHERE id_usuario = $1',
@@ -523,45 +530,34 @@ const updateUserPermissions = async (userId, granted, revoked) => {
     console.error("Error en updateUserPermissions:", error);
     throw error;
   }
-};
+});
 
-const getUserStats = async () => {
-  try {
-    const totalResult = await query('SELECT COUNT(*) as total FROM usuario WHERE estado != \'eliminado\'');
-    const total = parseInt(totalResult.rows[0].total);
+const getUserStats = async (negocios = null) => {
+  const { rows } = await query(
+    `SELECT r.nombre AS role, u.estado, COUNT(*)::int AS total
+     FROM usuario u
+     INNER JOIN rol r ON u.id_rol = r.id_rol
+     WHERE u.estado != 'eliminado'
+       AND ($1::int[] IS NULL OR EXISTS (
+         SELECT 1 FROM usuario_tienda ut
+         INNER JOIN tienda t ON t.id_tienda = ut.id_tienda
+         WHERE ut.id_usuario = u.id_usuario AND t.id_negocio = ANY($1::int[])
+       ))
+     GROUP BY r.nombre, u.estado`,
+    [negocios]
+  );
 
-    const activosResult = await query("SELECT COUNT(*) as total FROM usuario WHERE estado = 'activo'");
-    const activos = parseInt(activosResult.rows[0].total);
-
-    const inactivosResult = await query("SELECT COUNT(*) as total FROM usuario WHERE estado = 'inactivo'");
-    const inactivos = parseInt(inactivosResult.rows[0].total);
-
-    const porRolResult = await query(
-      `SELECT r.nombre as role, COUNT(*) as total 
-       FROM usuario u
-       INNER JOIN rol r ON u.id_rol = r.id_rol
-       WHERE u.estado != 'eliminado'
-       GROUP BY r.nombre`
-    );
-
-    const porRol = {
-      "Spider Admin": 0,
-      "Administrador": 0,
-      "Vendedor": 0,
-      "Medidor": 0,
-    };
-
-    porRolResult.rows.forEach(row => {
-      if (row.role in porRol) {
-        porRol[row.role] = parseInt(row.total);
-      }
-    });
-
-    return { total, activos, inactivos, porRol };
-  } catch (error) {
-    console.error("Error en getUserStats:", error);
-    throw error;
+  const stats = {
+    total: 0, activos: 0, inactivos: 0,
+    porRol: { "Spider Admin": 0, "Administrador": 0, "Vendedor": 0, "Medidor": 0 },
+  };
+  for (const { role, estado, total } of rows) {
+    stats.total += total;
+    if (estado === "activo") stats.activos += total;
+    if (estado === "inactivo") stats.inactivos += total;
+    if (role in stats.porRol) stats.porRol[role] += total;
   }
+  return stats;
 };
 
 // ============================================
@@ -652,7 +648,7 @@ const getNegocioResponsable = async (negocioId) => {
 // ELIMINAR USUARIO DE TIENDA (para medidores)
 // ============================================
 
-const deleteUserFromStore = async (userId, tiendaId) => {
+const deleteUserFromStore = (userId, tiendaId) => withTransaction(async () => {
   try {
     const userCheck = await query(
       'SELECT id_usuario, id_rol FROM usuario WHERE id_usuario = $1 AND estado != \'eliminado\'',
@@ -732,7 +728,7 @@ const deleteUserFromStore = async (userId, tiendaId) => {
     console.error("Error en deleteUserFromStore:", error);
     throw error;
   }
-};
+});
 
 module.exports = {
   getUsers,

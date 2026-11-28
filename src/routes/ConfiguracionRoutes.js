@@ -2,7 +2,8 @@
 const express = require("express");
 const router = express.Router();
 const configuracionController = require("../controllers/ConfiguracionController");
-const { authenticate } = require("../middleware/loginmiddleware");
+const { authenticate, authorize } = require("../middleware/loginmiddleware");
+const { tiendaParam } = require("../middleware/tenantmiddleware");
 
 // ============================================
 // RUTAS DE TIENDAS
@@ -21,7 +22,7 @@ router.put("/tienda/:id", authenticate, configuracionController.actualizarTienda
 router.post("/tienda/:id/logo", authenticate, configuracionController.subirLogo);
 
 // Obtener logo de una tienda
-router.get("/tienda/:id/logo", authenticate, configuracionController.getLogo);
+router.get("/tienda/:id/logo", authenticate, tiendaParam("id"), configuracionController.getLogo);
 
 // ============================================
 // RUTAS DE SOLICITUDES
@@ -34,7 +35,7 @@ router.get("/solicitudes", authenticate, configuracionController.getSolicitudes)
 router.post("/solicitudes", authenticate, configuracionController.crearSolicitud);
 
 // Actualizar estado de una solicitud
-router.put("/solicitudes/:id", authenticate, configuracionController.actualizarSolicitud);
+router.put("/solicitudes/:id", authenticate, authorize(["Spider Admin"]), configuracionController.actualizarSolicitud);
 
 // ============================================
 // RUTAS DE PAGOS

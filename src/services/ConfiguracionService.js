@@ -360,7 +360,7 @@ const crearSolicitud = async ({
         cantidad_usuarios,
         id_tienda,
         id_negocio
-      ) VALUES ($1, $2, $3, $4, $5, 'pendiente', NOW(), $6, $7, $8, $9)
+      ) VALUES ($1, $2, $3, $4, $5, 'pendiente', TIMEZONE('America/La_Paz', NOW()), $6, $7, $8, $9)
       RETURNING 
         id_solicitud as id,
         id_admin as admin_id,
@@ -431,7 +431,7 @@ const actualizarSolicitud = async (solicitudId, estado) => {
     // Actualizar solicitud
     const updateQuery = `
       UPDATE solicitud_tienda
-      SET estado = $1, fecha_respuesta = NOW()
+      SET estado = $1, fecha_respuesta = TIMEZONE('America/La_Paz', NOW())
       WHERE id_solicitud = $2
       RETURNING 
         id_solicitud as id,

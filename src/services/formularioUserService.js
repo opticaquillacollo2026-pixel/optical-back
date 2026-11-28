@@ -1,5 +1,5 @@
 // src/services/formularioUserService.js
-const { query } = require("../../db");
+const { query, withTransaction } = require("../../db");
 const bcrypt = require("bcrypt");
 
 // ============================================
@@ -286,7 +286,7 @@ const canAddUserToStore = async (tiendaId) => {
 
 // src/services/formularioUserService.js - Solo la función createUser corregida
 
-const createUser = async (userData) => {
+const createUser = (userData) => withTransaction(async () => {
   try {
     const {
       carnet,
@@ -457,13 +457,13 @@ const createUser = async (userData) => {
     console.error("❌ Error en createUser:", error);
     throw error;
   }
-};
+});
 
 // ============================================
 // ACTUALIZAR USUARIO
 // ============================================
 
-const updateUser = async (userId, userData) => {
+const updateUser = (userId, userData) => withTransaction(async () => {
   try {
     const {
       name,
@@ -476,10 +476,11 @@ const updateUser = async (userId, userData) => {
       tiendaIds,
       role,
       status,
+      negocios = null, // negocios de quien edita; null = sin restricción
     } = userData;
 
     console.log("=== updateUser ===");
-    console.log("Datos recibidos:", { userId, name, lastname, phoneNumber, username, carnet, password, tiendaId, tiendaIds, role, status });
+    console.log("Datos recibidos:", { userId, name, lastname, phoneNumber, username, carnet, tiendaId, tiendaIds, role, status });
 
     // 1. Verificar que el usuario existe
     const userCheck = await query(
@@ -555,6 +556,8 @@ const updateUser = async (userId, userData) => {
         const statusMap = {
           'active': 'activo',
           'inactive': 'inactivo',
+          'activo': 'activo',
+          'inactivo': 'inactivo',
         };
         updates.push(`estado = $${paramCount}`);
         params.push(statusMap[status] || 'inactivo');
@@ -591,8 +594,9 @@ const updateUser = async (userId, userData) => {
       
       if (carnetExists.rows.length > 0) {
         await query(
-          `UPDATE persona_negocio SET carnet_persona = $1 WHERE id_persona = $2`,
-          [carnet.trim().toUpperCase(), user.id_persona]
+          `UPDATE persona_negocio SET carnet_persona = $1
+           WHERE id_persona = $2 AND ($3::int[] IS NULL OR id_negocio = ANY($3::int[]))`,
+          [carnet.trim().toUpperCase(), user.id_persona, negocios]
         );
         console.log("Carnet actualizado en persona_negocio");
       }
@@ -611,10 +615,13 @@ const updateUser = async (userId, userData) => {
     console.log("tiendaId recibido:", tiendaId);
     console.log("tiendaIds recibido:", tiendaIds);
 
-    // 7a. ELIMINAR todas las tiendas actuales del usuario
+    // 7a. ELIMINAR las tiendas actuales, solo dentro de los negocios de quien edita:
+    //     un medidor puede trabajar también en otros negocios.
     await query(
-      'DELETE FROM usuario_tienda WHERE id_usuario = $1',
-      [userId]
+      `DELETE FROM usuario_tienda ut USING tienda t
+       WHERE ut.id_usuario = $1 AND t.id_tienda = ut.id_tienda
+         AND ($2::int[] IS NULL OR t.id_negocio = ANY($2::int[]))`,
+      [userId, negocios]
     );
     console.log("Usuario_tienda eliminado (todas las relaciones)");
 
@@ -698,7 +705,7 @@ const updateUser = async (userId, userData) => {
     console.error("Error en updateUser:", error);
     throw error;
   }
-};
+});
 
 module.exports = {
   findUserByCarnet,

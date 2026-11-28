@@ -7,7 +7,6 @@ const crearTienda = async (req, res) => {
 
     console.log("=== Crear Tienda Controller ===");
     console.log("Datos tienda:", tienda);
-    console.log("Datos responsable:", responsable);
 
     if (!tienda || !responsable) {
       return res.status(400).json({

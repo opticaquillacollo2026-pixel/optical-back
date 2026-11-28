@@ -1,19 +1,20 @@
 // src/socket/index.js
 const { Server } = require('socket.io');
-const http = require('http');
+const jwt = require('jsonwebtoken');
+const { query } = require('../../db');
 
 let io = null;
 
 /**
  * Inicializa el servidor WebSocket
- * @param {http.Server} server - Servidor HTTP de Express
+ * @param {import("http").Server} server - Servidor HTTP de Express
  */
-const initSocket = (server) => {
+const initSocket = (server, allowedOrigins = []) => {
   if (io) return io;
 
   io = new Server(server, {
     cors: {
-      origin: process.env.CLIENT_URL || "http://localhost:8080",
+      origin: [...allowedOrigins, process.env.CLIENT_URL].filter(Boolean),
       methods: ["GET", "POST"],
       credentials: true
     },
@@ -21,28 +22,37 @@ const initSocket = (server) => {
   });
 
   // Middleware de autenticación
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     const token = socket.handshake.auth.token;
     if (!token) {
       return next(new Error('Token no proporcionado'));
     }
-    // Aquí puedes validar el token si quieres
-    socket.userId = socket.handshake.auth.userId;
-    socket.negocioId = socket.handshake.auth.negocioId;
-    socket.tiendaId = socket.handshake.auth.tiendaId;
-    next();
+    try {
+      const { id_usuario } = jwt.verify(token, process.env.JWT_SECRET);
+      const { rows } = await query(
+        `SELECT t.id_tienda, t.id_negocio
+         FROM usuario u
+         INNER JOIN usuario_tienda ut ON ut.id_usuario = u.id_usuario
+         INNER JOIN tienda t ON t.id_tienda = ut.id_tienda
+         WHERE u.id_usuario = $1 AND u.estado = 'activo' AND t.estado = 'activo'`,
+        [id_usuario]
+      );
+      // Las salas salen de la base de datos, nunca de lo que diga el cliente.
+      socket.userId = id_usuario;
+      socket.negocios = [...new Set(rows.map((r) => r.id_negocio))];
+      socket.tiendas = rows.map((r) => r.id_tienda);
+      next();
+    } catch (error) {
+      next(new Error('No autorizado'));
+    }
   });
 
   io.on('connection', (socket) => {
     console.log(`🔌 Cliente conectado: ${socket.id}`);
 
     // Unirse a salas según negocio/tienda
-    if (socket.negocioId) {
-      socket.join(`negocio_${socket.negocioId}`);
-    }
-    if (socket.tiendaId && socket.tiendaId !== 'todas') {
-      socket.join(`tienda_${socket.tiendaId}`);
-    }
+    socket.negocios.forEach((id) => socket.join(`negocio_${id}`));
+    socket.tiendas.forEach((id) => socket.join(`tienda_${id}`));
 
     socket.on('disconnect', () => {
       console.log(`🔌 Cliente desconectado: ${socket.id}`);
@@ -81,8 +91,6 @@ const emitEvent = (event, data, options = {}) => {
     } else if (options.negocioId) {
       const room = `negocio_${options.negocioId}`;
       socketIO.to(room).emit(event, data);
-      // También emitir a todos para actualizaciones globales
-      socketIO.emit(event, { ...data, _global: true });
     } else {
       socketIO.emit(event, data);
     }

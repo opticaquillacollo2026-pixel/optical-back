@@ -1,11 +1,10 @@
 // src/services/crearTiendaService.js
-const { query } = require("../../db");
+const { query, withTransaction } = require("../../db");
 const bcrypt = require("bcrypt");
 
-const crearTienda = async (tiendaData, responsableData) => {
+const crearTienda = (tiendaData, responsableData) => withTransaction(async () => {
   console.log("=== Crear Tienda Service ===");
   console.log("Tienda:", tiendaData);
-  console.log("Responsable:", responsableData);
 
   try {
     // 1. Validar que el carnet no exista en persona_negocio
@@ -155,7 +154,7 @@ const crearTienda = async (tiendaData, responsableData) => {
     console.error("Error en crearTienda service:", error);
     throw error;
   }
-};
+});
 
 const validarCarnet = async (carnet) => {
   try {

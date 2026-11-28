@@ -152,7 +152,7 @@ const authenticateUser = async (username, password) => {
         rol: user.rol_nombre,
         id_rol: user.id_rol
       },
-      process.env.JWT_SECRET || "opticavision-secret-key-2024",
+      process.env.JWT_SECRET,
       { expiresIn: "12h" }
     );
 
@@ -190,6 +190,18 @@ const authenticateUser = async (username, password) => {
     console.error("Error en authService:", error);
     throw new Error("Error al autenticar usuario");
   }
+};
+
+// Permisos propios del usuario (los del rol se suman en el frontend).
+const getUserPermissions = async (userId) => {
+  const { rows } = await query(
+    `SELECT p.nombre, up.tipo FROM usuario_permiso up
+     INNER JOIN permiso p ON up.id_permiso = p.id_permiso
+     WHERE up.id_usuario = $1`,
+    [userId]
+  );
+  const deTipo = (tipo) => rows.filter((r) => r.tipo === tipo).map((r) => r.nombre);
+  return { grantedPermissions: deTipo("concedido"), revokedPermissions: deTipo("revocado") };
 };
 
 const getUserStores = async (userId, userRole) => {
@@ -276,6 +288,7 @@ const getUsuarioByUsername = async (username) => {
 module.exports = {
   authenticateUser,
   getUserStores,
+  getUserPermissions,
   changePassword,
   getUsuarioByUsername
 };

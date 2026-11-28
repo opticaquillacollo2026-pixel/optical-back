@@ -82,7 +82,7 @@ const verifyToken = async (req, res) => {
       // Pasar el rol del usuario para identificar Spider Admin
       const stores = await loginService.getUserStores(
         req.user.id_usuario,
-        req.user.rol
+        req.user.rol_nombre
       );
       
       console.log("Usuario:", req.user.usuario);
@@ -104,6 +104,10 @@ const verifyToken = async (req, res) => {
         tiendaIds: stores.map(s => s.id_tienda),
         tiendaNombre: stores.length > 0 ? stores[0].nombre_tienda : null,
         negocioId: stores.length > 0 ? stores[0].id_negocio : null,
+        ...(await loginService.getUserPermissions(req.user.id_usuario)),
+        fechaPago: stores[0]?.fecha_pago ? new Date(stores[0].fecha_pago).toISOString() : null,
+        fechaPagoVencida: Boolean(stores[0]?.fecha_pago) &&
+          new Date(stores[0].fecha_pago).toISOString().slice(0, 10) <= new Date().toISOString().slice(0, 10),
         stores: stores || [],
         isSpiderAdmin: req.user.rol === 'Spider Admin' || req.user.rol_nombre === 'Spider Admin'
       };
@@ -171,7 +175,7 @@ const getCurrentUser = async (req, res) => {
       // Pasar el rol del usuario para identificar Spider Admin
       const stores = await loginService.getUserStores(
         req.user.id_usuario,
-        req.user.rol
+        req.user.rol_nombre
       );
       
       console.log("Usuario:", req.user.usuario);
@@ -192,6 +196,10 @@ const getCurrentUser = async (req, res) => {
         tiendaIds: stores.map(s => s.id_tienda),
         tiendaNombre: stores.length > 0 ? stores[0].nombre_tienda : null,
         negocioId: stores.length > 0 ? stores[0].id_negocio : null,
+        ...(await loginService.getUserPermissions(req.user.id_usuario)),
+        fechaPago: stores[0]?.fecha_pago ? new Date(stores[0].fecha_pago).toISOString() : null,
+        fechaPagoVencida: Boolean(stores[0]?.fecha_pago) &&
+          new Date(stores[0].fecha_pago).toISOString().slice(0, 10) <= new Date().toISOString().slice(0, 10),
         stores: stores || [],
         isSpiderAdmin: req.user.rol === 'Spider Admin' || req.user.rol_nombre === 'Spider Admin'
       };

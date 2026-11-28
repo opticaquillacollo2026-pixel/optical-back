@@ -1,10 +1,10 @@
 // src/services/cajaService.js
-const { query } = require("../../db");
+const { query, withTransaction } = require("../../db");
 
 /**
  * Obtener o crear UNA caja para una tienda (SOLO UNA POR TIENDA)
  */
-const getOrCreateCaja = async (tiendaId) => {
+const getOrCreateCaja = async (tiendaId, bloquear = false) => {
   try {
     console.log("=== getOrCreateCaja ===");
     console.log("Buscando caja para tiendaId:", tiendaId);
@@ -12,7 +12,7 @@ const getOrCreateCaja = async (tiendaId) => {
     let result = await query(
       `SELECT id_caja, id_tienda, nombre_caja, total, estado 
        FROM caja 
-       WHERE id_tienda = $1`,
+       WHERE id_tienda = $1${bloquear ? " FOR UPDATE" : ""}`,
       [tiendaId]
     );
 
@@ -234,11 +234,13 @@ const getStats = async (tiendaId, userId) => {
 /**
  * Registrar un movimiento
  */
-const registrarMovimiento = async (data) => {
+const registrarMovimiento = (data) => withTransaction(async () => {
   try {
-    const { tipo, monto, descripcion, tiendaId, userId, username, ventaId } = data;
+    const { tipo, descripcion, tiendaId, userId, username, ventaId } = data;
+    const monto = Math.round(Number(data.monto) * 100) / 100;
+    if (!(monto > 0)) throw new Error("El monto debe ser mayor a 0");
 
-    const caja = await getOrCreateCaja(tiendaId);
+    const caja = await getOrCreateCaja(tiendaId, true);
 
     if (caja.estado !== 'abierta') {
       throw new Error("La caja está cerrada. Debe abrirla primero.");
@@ -249,15 +251,15 @@ const registrarMovimiento = async (data) => {
     }
 
     const montoAnterior = parseFloat(caja.total);
-    const montoNuevo = tipo === 'ingreso' 
-      ? montoAnterior + monto 
-      : montoAnterior - monto;
+    const montoNuevo = Math.round((tipo === 'ingreso'
+      ? montoAnterior + monto
+      : montoAnterior - monto) * 100) / 100;
 
     const result = await query(
       `INSERT INTO transaccion_caja (
         id_caja, fecha, id_usuario, monto_nuevo, monto_anterior, 
         monto, tipo_movimiento, descripcion, id_venta
-      ) VALUES ($1, NOW(), $2, $3, $4, $5, $6, $7, $8)
+      ) VALUES ($1, TIMEZONE('America/La_Paz', NOW()), $2, $3, $4, $5, $6, $7, $8)
       RETURNING id_transaccion_caja, fecha, monto, monto_anterior, monto_nuevo, 
                 tipo_movimiento, descripcion, id_venta`,
       [
@@ -302,12 +304,12 @@ const registrarMovimiento = async (data) => {
     console.error("Error en registrarMovimiento:", error);
     throw error;
   }
-};
+});
 
 /**
  * Abrir caja
  */
-const abrirCaja = async (data) => {
+const abrirCaja = (data) => withTransaction(async () => {
   try {
     const { monto, tiendaId, userId, username } = data;
 
@@ -315,7 +317,7 @@ const abrirCaja = async (data) => {
     console.log("monto:", monto);
     console.log("tiendaId:", tiendaId);
 
-    const caja = await getOrCreateCaja(tiendaId);
+    const caja = await getOrCreateCaja(tiendaId, true);
 
     if (caja.estado === 'abierta') {
       throw new Error("La caja ya está abierta");
@@ -328,7 +330,7 @@ const abrirCaja = async (data) => {
       `INSERT INTO transaccion_caja (
         id_caja, fecha, id_usuario, monto_nuevo, monto_anterior, 
         monto, tipo_movimiento, descripcion, id_venta
-      ) VALUES ($1, NOW(), $2, $3, $4, $5, 'apertura', 'Apertura de caja', NULL)
+      ) VALUES ($1, TIMEZONE('America/La_Paz', NOW()), $2, $3, $4, $5, 'apertura', 'Apertura de caja', NULL)
       RETURNING id_transaccion_caja, fecha, monto, monto_anterior, monto_nuevo, 
                 tipo_movimiento, descripcion, id_venta`,
       [
@@ -370,12 +372,12 @@ const abrirCaja = async (data) => {
     console.error("Error en abrirCaja:", error);
     throw error;
   }
-};
+});
 
 /**
  * Cerrar caja
  */
-const cerrarCaja = async (data) => {
+const cerrarCaja = (data) => withTransaction(async () => {
   try {
     const { monto, tiendaId, userId, username } = data;
 
@@ -383,7 +385,7 @@ const cerrarCaja = async (data) => {
     console.log("monto:", monto);
     console.log("tiendaId:", tiendaId);
 
-    const caja = await getOrCreateCaja(tiendaId);
+    const caja = await getOrCreateCaja(tiendaId, true);
 
     if (caja.estado === 'cerrada') {
       throw new Error("La caja ya está cerrada");
@@ -404,7 +406,7 @@ const cerrarCaja = async (data) => {
       `INSERT INTO transaccion_caja (
         id_caja, fecha, id_usuario, monto_nuevo, monto_anterior, 
         monto, tipo_movimiento, descripcion, id_venta
-      ) VALUES ($1, NOW(), $2, $3, $4, $5, 'cierre', 'Cierre de caja', NULL)
+      ) VALUES ($1, TIMEZONE('America/La_Paz', NOW()), $2, $3, $4, $5, 'cierre', 'Cierre de caja', NULL)
       RETURNING id_transaccion_caja, fecha, monto, monto_anterior, monto_nuevo, 
                 tipo_movimiento, descripcion, id_venta`,
       [
@@ -446,7 +448,7 @@ const cerrarCaja = async (data) => {
     console.error("Error en cerrarCaja:", error);
     throw error;
   }
-};
+});
 
 module.exports = {
   getEstado,

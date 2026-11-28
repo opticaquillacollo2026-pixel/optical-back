@@ -19,6 +19,8 @@
 
 // src/controllers/EntregasPendientesController.js
 const entregasPendientesService = require("../services/EntregasPendientesService");
+const SocketService = require("../services/SocketService");
+const { tienePermiso } = require("../middleware/tenantmiddleware");
 
 // ============================================
 // GET - OBTENER TODAS LAS ENTREGAS
@@ -342,6 +344,9 @@ const marcarEntregado = async (req, res) => {
     const { id } = req.params;
     const { negocioId } = req.user;
 
+    // Opcional: cobrar en el mismo paso. Body: { pago: { monto, metodo, detalleMixto } }
+    const pago = req.body?.pago || null;
+
     console.log("🔍 marcarEntregado - id:", id, "negocioId:", negocioId);
 
     if (!negocioId) {
@@ -365,11 +370,21 @@ const marcarEntregado = async (req, res) => {
       username: req.user.usuario
     };
 
-    const entrega = await entregasPendientesService.marcarEntregado(id, userInfo);
+    if (pago && !(await tienePermiso(req.user, "pagos"))) {
+      return res.status(403).json({
+        success: false,
+        message: "No tienes permiso para registrar pagos"
+      });
+    }
+
+    const entrega = await entregasPendientesService.marcarEntregado(id, userInfo, pago);
+
+    SocketService.notifyPendingDelivery({ id }, userInfo);
+    if (pago) SocketService.notifyPendingPayment({ id }, userInfo);
 
     res.json({
       success: true,
-      message: "Entrega marcada como entregada",
+      message: pago ? "Entrega y pago registrados" : "Entrega marcada como entregada",
       data: entrega
     });
   } catch (error) {

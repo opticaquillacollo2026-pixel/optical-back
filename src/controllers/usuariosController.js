@@ -1,5 +1,9 @@
 // src/controllers/usuariosController.js
 const usuariosService = require("../services/usuariosService");
+const { esSpider, negociosDe, verificarTiendas } = require("../middleware/tenantmiddleware");
+
+// null = sin restricción (Spider Admin)
+const alcance = (req) => (esSpider(req.user) ? null : negociosDe(req.user));
 
 // ============================================
 // USUARIOS
@@ -8,7 +12,7 @@ const usuariosService = require("../services/usuariosService");
 const getUsers = async (req, res) => {
   try {
     const { tiendaId, negocioId } = req.query;
-    const users = await usuariosService.getUsers(tiendaId, negocioId);
+    const users = await usuariosService.getUsers(tiendaId, negocioId, alcance(req));
     res.json({ success: true, users });
   } catch (error) {
     console.error("Error en getUsers:", error);
@@ -34,6 +38,7 @@ const updateUser = async (req, res) => {
   try {
     const { id } = req.params;
     const userData = req.body;
+    await verificarTiendas(req.user, [userData.tiendaIds || [], userData.tiendaId]);
     const updatedUser = await usuariosService.updateUser(id, userData);
     res.json({ success: true, user: updatedUser });
   } catch (error) {
@@ -78,7 +83,7 @@ const updateUserPermissions = async (req, res) => {
 
 const getUserStats = async (req, res) => {
   try {
-    const stats = await usuariosService.getUserStats();
+    const stats = await usuariosService.getUserStats(alcance(req));
     res.json({ success: true, stats });
   } catch (error) {
     console.error("Error en getUserStats:", error);
@@ -94,6 +99,10 @@ const changePassword = async (req, res) => {
   try {
     const { id } = req.params;
     const { currentPassword, newPassword } = req.body;
+
+    if (Number(id) !== Number(req.user.id_usuario)) {
+      return res.status(403).json({ success: false, message: "Solo puedes cambiar tu propia contraseña" });
+    }
     
     // Validar que los campos estén presentes
     if (!currentPassword || !newPassword) {

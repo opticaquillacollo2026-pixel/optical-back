@@ -2,6 +2,9 @@
 const express = require("express");
 const router = express.Router();
 const materialesController = require("../controllers/materialesController");
+const { authenticate } = require("../middleware/loginmiddleware");
+
+router.use(authenticate);
 
 // ============================================
 // RUTAS ESTÁTICAS (DEBEN IR PRIMERO)

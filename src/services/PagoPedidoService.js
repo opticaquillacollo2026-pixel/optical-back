@@ -1,0 +1,147 @@
+// src/services/PagoPedidoService.js
+// Única implementación de "cobrar un pedido". La usan Pagos Pendientes,
+// Entregas Pendientes y la entrega con cobro simultáneo.
+const { query, withTransaction } = require("../../db");
+
+// Los importes se comparan en centavos: 0.1 + 0.2 no es 0.3 en coma flotante.
+const centavos = (valor) => Math.round(Number(valor) * 100);
+
+const validarPago = (pago) => {
+  const metodo = pago?.metodo;
+  const monto = centavos(pago?.monto);
+
+  if (!Number.isFinite(monto) || monto <= 0) {
+    throw new Error("El monto debe ser mayor a 0");
+  }
+
+  if (metodo === "Efectivo") return { metodo, monto, efectivo: monto, qr: 0 };
+  if (metodo === "QR") return { metodo, monto, efectivo: 0, qr: monto };
+  if (metodo !== "Mixto") throw new Error("Método de pago inválido");
+
+  const efectivo = centavos(pago.detalleMixto?.efectivo);
+  const qr = centavos(pago.detalleMixto?.qr);
+  if (!(efectivo > 0) || !(qr > 0)) {
+    throw new Error("Para pago mixto, ambos montos (QR y Efectivo) deben ser mayores a 0");
+  }
+  if (efectivo + qr !== monto) {
+    throw new Error("La suma de QR y Efectivo no coincide con el monto del pago");
+  }
+  return { metodo, monto, efectivo, qr };
+};
+
+/** Suma efectivo a la caja de la tienda. Debe llamarse dentro de una transacción. */
+const ingresarEfectivo = async (tiendaId, userId, efectivo, idVenta, descripcion) => {
+  const { rows } = await query(
+    "SELECT id_caja, total, estado FROM caja WHERE id_tienda = $1 FOR UPDATE",
+    [tiendaId]
+  );
+  if (rows.length === 0) throw new Error("No se encontró caja para la tienda");
+  if (rows[0].estado !== "abierta") {
+    throw new Error("La caja de la tienda está cerrada. No se pueden registrar pagos en efectivo.");
+  }
+
+  const anterior = centavos(rows[0].total || 0);
+  const nuevo = anterior + efectivo;
+  await query("UPDATE caja SET total = $1 WHERE id_caja = $2", [nuevo / 100, rows[0].id_caja]);
+  await query(
+    `INSERT INTO transaccion_caja (
+       id_caja, id_usuario, monto_nuevo, monto_anterior, monto,
+       tipo_movimiento, descripcion, id_venta
+     ) VALUES ($1, $2, $3, $4, $5, 'ingreso', $6, $7)`,
+    [rows[0].id_caja, userId, nuevo / 100, anterior / 100, efectivo / 100, descripcion, idVenta]
+  );
+};
+
+/** Bloquea la entrega y su pedido para que dos operaciones no se pisen. */
+const bloquearEntrega = async (idEntrega, negocioId) => {
+  const { rows } = await query(
+    `SELECT ep.id_entrega_pendiente, ep.estado_entrega, p.id_pedido, p.id_tienda, p.total
+     FROM entrega_pendiente ep
+     INNER JOIN pedido p ON ep.id_pedido = p.id_pedido
+     INNER JOIN tienda t ON p.id_tienda = t.id_tienda
+     WHERE ep.id_entrega_pendiente = $1 AND t.id_negocio = $2
+     FOR UPDATE OF ep, p`,
+    [parseInt(idEntrega), parseInt(negocioId)]
+  );
+  if (rows.length === 0) throw new Error("Entrega no encontrada");
+  return rows[0];
+};
+
+const registrarPagoPedido = (idEntrega, pagoData, registradoPor, { negocioId, userId }) =>
+  withTransaction(async () => {
+    const pago = validarPago(pagoData);
+    const pedido = await bloquearEntrega(idEntrega, negocioId);
+    const total = centavos(pedido.total || 0);
+
+    const pagado = await query(
+      "SELECT COALESCE(SUM(monto_pagado), 0) AS total FROM venta WHERE id_pedido = $1",
+      [pedido.id_pedido]
+    );
+    const nuevoPagado = centavos(pagado.rows[0].total) + pago.monto;
+
+    if (nuevoPagado > total) {
+      throw new Error(
+        `El monto total pagado (${(nuevoPagado / 100).toFixed(2)}) excede el total del pedido (${(total / 100).toFixed(2)})`
+      );
+    }
+
+    const estado = nuevoPagado === total ? "Completo" : "Parcial";
+    const saldo = (total - nuevoPagado) / 100;
+
+    const venta = await query(
+      `INSERT INTO venta (
+         id_pedido, id_usuario, monto_pagado, metodo_pago, monto_efectivo, monto_qr, descripcion
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id_venta`,
+      [
+        pedido.id_pedido, parseInt(userId), pago.monto / 100, pago.metodo,
+        pago.efectivo / 100, pago.qr / 100, `Pago registrado por ${registradoPor}`,
+      ]
+    );
+
+    await query("UPDATE pedido SET estado_pago = $1 WHERE id_pedido = $2", [estado, pedido.id_pedido]);
+
+    const actualizado = await query(
+      `UPDATE pago_pendiente SET monto_pagado = $1, saldo_pendiente = $2, estado_pago = $3
+       WHERE id_pedido = $4`,
+      [nuevoPagado / 100, saldo, estado, pedido.id_pedido]
+    );
+    if (actualizado.rowCount === 0) {
+      await query(
+        `INSERT INTO pago_pendiente (id_pedido, total, monto_pagado, saldo_pendiente, estado_pago)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [pedido.id_pedido, total / 100, nuevoPagado / 100, saldo, estado]
+      );
+    }
+
+    if (pago.efectivo > 0) {
+      await ingresarEfectivo(
+        pedido.id_tienda, parseInt(userId), pago.efectivo,
+        venta.rows[0].id_venta, "Pago en efectivo registrado"
+      );
+    }
+  });
+
+/** Marca como entregado y, si llega `pago`, lo cobra en la misma transacción. */
+const entregarPedido = (idEntrega, userInfo, pago = null) =>
+  withTransaction(async () => {
+    const entrega = await bloquearEntrega(idEntrega, userInfo.negocioId);
+    if (entrega.estado_entrega === "Entregado") {
+      throw new Error("Esta entrega ya fue marcada como entregada");
+    }
+
+    if (pago) {
+      await registrarPagoPedido(idEntrega, pago, userInfo.username || "Usuario", userInfo);
+    }
+
+    await query(
+      `UPDATE entrega_pendiente
+       SET estado_entrega = 'Entregado',
+           fecha_entrega = TIMEZONE('America/La_Paz', NOW()),
+           id_usuario = $1
+       WHERE id_entrega_pendiente = $2`,
+      [parseInt(userInfo.userId), entrega.id_entrega_pendiente]
+    );
+  });
+
+module.exports = { centavos, ingresarEfectivo, registrarPagoPedido, entregarPedido };

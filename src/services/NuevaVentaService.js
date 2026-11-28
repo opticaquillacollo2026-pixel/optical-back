@@ -1,5 +1,6 @@
 // src/services/NuevaVentaService.js
-const { query } = require("../../db");
+const { query, withTransaction } = require("../../db");
+const { centavos, ingresarEfectivo } = require("./PagoPedidoService");
 
 // ============================================
 // BUSCAR ORGÁNICOS (FILTRADO POR TIPO Y GRADO)
@@ -279,6 +280,7 @@ const descontarStockMaterial = async (idMaterial, tiendaId, cantidad) => {
       SELECT stock, id_material_tienda
       FROM material_tienda
       WHERE id_material = $1 AND id_tienda = $2
+      FOR UPDATE
       `,
       [parseInt(idMaterial), parseInt(tiendaId)]
     );
@@ -329,76 +331,11 @@ const descontarStockMaterial = async (idMaterial, tiendaId, cantidad) => {
 // REGISTRAR MOVIMIENTO EN CAJA
 // ============================================
 
-const registrarMovimientoCaja = async (tiendaId, userId, montoEfectivo, idVenta) => {
-  try {
-    if (montoEfectivo <= 0) {
-      console.log("ℹ️ No hay monto en efectivo para registrar en caja");
-      return;
-    }
-
-    const cajaResult = await query(
-      `
-      SELECT id_caja, total, estado 
-      FROM caja 
-      WHERE id_tienda = $1
-      `,
-      [parseInt(tiendaId)]
-    );
-
-    if (cajaResult.rows.length === 0) {
-      throw new Error(`No se encontró caja para la tienda con ID ${tiendaId}`);
-    }
-
-    const caja = cajaResult.rows[0];
-
-    if (caja.estado !== "abierta") {
-      throw new Error(`La caja de la tienda está cerrada. No se pueden registrar pagos en efectivo.`);
-    }
-
-    const idCaja = caja.id_caja;
-    const montoAnterior = parseFloat(caja.total || 0);
-    const montoNuevo = montoAnterior + montoEfectivo;
-
-    await query(
-      `
-      UPDATE caja 
-      SET total = $1 
-      WHERE id_caja = $2
-      `,
-      [montoNuevo, idCaja]
-    );
-
-    await query(
-      `
-      INSERT INTO transaccion_caja (
-        id_caja,
-        id_usuario,
-        monto_nuevo,
-        monto_anterior,
-        monto,
-        tipo_movimiento,
-        descripcion,
-        id_venta
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-      `,
-      [
-        idCaja,
-        parseInt(userId),
-        montoNuevo,
-        montoAnterior,
-        montoEfectivo,
-        "ingreso",
-        `Pago en efectivo registrado en venta`,
-        idVenta,
-      ]
-    );
-
-    console.log(`✅ Movimiento de caja registrado: +Bs ${montoEfectivo} (Caja ID: ${idCaja}, Tienda: ${tiendaId})`);
-  } catch (error) {
-    console.error("Error registrando movimiento en caja:", error);
-    throw new Error(error.message || "Error al registrar el movimiento en caja");
-  }
-};
+const registrarMovimientoCaja = (tiendaId, userId, montoEfectivo, idVenta) =>
+  ingresarEfectivo(
+    parseInt(tiendaId), parseInt(userId), centavos(montoEfectivo), idVenta,
+    "Pago en efectivo registrado en venta"
+  );
 
 // ============================================
 // GUARDAR MEDIDA DEL CLIENTE (HISTORIAL 1:N)
@@ -520,14 +457,12 @@ const guardarMedidaCliente = async (clientId, medidas) => {
 // REGISTRAR VENTA CON DESCUENTO DE STOCK
 // ============================================
 
-const registrarVenta = async (ventaData, userInfo) => {
+const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
   const { negocioId, userId, username } = userInfo;
   const {
     clientId,
     tiendaId,
     sistemaLente,
-    total,
-    montoPagado,
     subtotal,
     descuento,
     motivoDescuento,
@@ -538,6 +473,28 @@ const registrarVenta = async (ventaData, userInfo) => {
     lentes,
     productos,
   } = ventaData;
+
+  const total = Number(ventaData.total);
+  const montoPagado = Number(ventaData.montoPagado || 0);
+  if (!Number.isFinite(total) || total < 0) throw new Error("Total de venta inválido");
+  if (!Number.isFinite(montoPagado) || montoPagado < 0) throw new Error("Monto pagado inválido");
+  if (centavos(montoPagado) > centavos(total)) {
+    throw new Error("El monto pagado no puede ser mayor al total de la venta");
+  }
+  if (montoPagado > 0 && metodoPago === "Mixto") {
+    const ef = centavos(pagoEfectivo || 0);
+    const qr = centavos(pagoQR || 0);
+    if (!(ef >= 0) || !(qr >= 0) || ef + qr !== centavos(montoPagado)) {
+      throw new Error("La suma de QR y Efectivo no coincide con el monto pagado");
+    }
+  }
+  for (const producto of productos || []) {
+    const cantidad = Number(producto.cantidad ?? 1);
+    if (!Number.isInteger(cantidad) || cantidad <= 0) throw new Error("Cantidad de producto inválida");
+  }
+
+  // Ventas de una misma tienda en fila: evita códigos repetidos y bloqueos cruzados de stock.
+  await query("SELECT pg_advisory_xact_lock(7001, $1)", [parseInt(tiendaId)]);
 
   console.log("📝 registrarVenta - tiendaId:", tiendaId, "negocioId:", negocioId);
   console.log("📝 Cantidad de lentes:", lentes?.length || 0);
@@ -550,6 +507,7 @@ const registrarVenta = async (ventaData, userInfo) => {
       `SELECT celular FROM tienda WHERE id_tienda = $1 AND id_negocio = $2`,
       [parseInt(tiendaId), parseInt(negocioId)]
     );
+    if (tiendaContactoResult.rows.length === 0) throw new Error("La tienda no pertenece a este negocio");
     const tiendaCelular = tiendaContactoResult.rows[0]?.celular || "";
 
     // 1. Generar código de venta
@@ -559,7 +517,7 @@ const registrarVenta = async (ventaData, userInfo) => {
     // 2. Guardar la medida del cliente (historial 1:N)
     if (medidas && clientId) {
       try {
-        await guardarMedidaCliente(clientId, medidas);
+        await withTransaction(() => guardarMedidaCliente(clientId, medidas));
       } catch (medidaError) {
         console.warn("⚠️ No se pudo guardar la medida del cliente:", medidaError.message);
       }
@@ -575,7 +533,7 @@ const registrarVenta = async (ventaData, userInfo) => {
 
     while (intentos < MAX_INTENTOS) {
       try {
-        const pedidoResult = await query(
+        const pedidoResult = await withTransaction(() => query(
           `
           INSERT INTO pedido (
             codigo_pedido,
@@ -599,7 +557,7 @@ const registrarVenta = async (ventaData, userInfo) => {
             estadoPago,
             motivoDescuento || null,
           ]
-        );
+        ));
 
         idPedido = pedidoResult.rows[0].id_pedido;
         break;
@@ -774,6 +732,10 @@ const registrarVenta = async (ventaData, userInfo) => {
           await descontarStockMaterial(idMaterial, tiendaId, cantidad);
         }
 
+        if (!idMaterial) {
+          throw new Error(`El producto "${producto.nombre}" ya no existe`);
+        }
+
         if (idMaterial) {
           await query(
             `
@@ -783,6 +745,9 @@ const registrarVenta = async (ventaData, userInfo) => {
               cantidad,
               total
             ) VALUES ($1, $2, $3, $4)
+            ON CONFLICT (id_entrega_pendiente, id_material) DO UPDATE
+            SET cantidad = entrega_detalle_material.cantidad + EXCLUDED.cantidad,
+                total = entrega_detalle_material.total + EXCLUDED.total
             `,
             [
               idEntrega,
@@ -891,7 +856,7 @@ const registrarVenta = async (ventaData, userInfo) => {
     console.error("Error en registrarVenta service:", error);
     throw new Error(error.message || "Error al registrar la venta");
   }
-};
+});
 
 // ============================================
 // OBTENER VENTAS POR CLIENTE

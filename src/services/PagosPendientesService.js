@@ -1,5 +1,7 @@
 // src/services/PagosPendientesService.js
 const { query } = require("../../db");
+const { agregarDetalles } = require("./EntregaDetalleService");
+const { registrarPagoPedido } = require("./PagoPedidoService");
 
 // ============================================
 // MAPEO DE DATOS
@@ -235,86 +237,12 @@ const applyDateFilters = (queryText, params, dateFilter) => {
     }
   }
 
-  if (filterQuery && dateFilter.includeHistoricalPending && type === "today") {
-    // Mantener el ámbito de negocio y tienda: la excepción solo afecta la fecha.
+  if (filterQuery) {
+    // La fecha solo acota lo ya terminado: los pendientes se muestran siempre.
+    // El ámbito de negocio y tienda se mantiene.
     filterQuery = ` AND (p.estado_pago IN ('Pendiente', 'Parcial') OR (${filterQuery.replace(/^\s*AND\s+/i, "")}))`;
   }
   return { queryText: queryText + filterQuery, params };
-};
-
-// ============================================
-// FUNCIÓN PARA REGISTRAR MOVIMIENTO EN CAJA (SOLO EFECTIVO)
-// ============================================
-
-const registrarMovimientoCaja = async (tiendaId, userId, montoEfectivo, idVenta) => {
-  try {
-    if (montoEfectivo <= 0) {
-      console.log("ℹ️ No hay monto en efectivo para registrar en caja");
-      return;
-    }
-
-    const cajaResult = await query(
-      `
-      SELECT id_caja, total, estado 
-      FROM caja 
-      WHERE id_tienda = $1
-      `,
-      [parseInt(tiendaId)]
-    );
-
-    if (cajaResult.rows.length === 0) {
-      throw new Error(`No se encontró caja para la tienda con ID ${tiendaId}`);
-    }
-
-    const caja = cajaResult.rows[0];
-
-    if (caja.estado !== 'abierta') {
-      throw new Error(`La caja de la tienda está cerrada. No se pueden registrar pagos en efectivo.`);
-    }
-
-    const idCaja = caja.id_caja;
-    const montoAnterior = parseFloat(caja.total || 0);
-    const montoNuevo = montoAnterior + montoEfectivo;
-
-    await query(
-      `
-      UPDATE caja 
-      SET total = $1 
-      WHERE id_caja = $2
-      `,
-      [montoNuevo, idCaja]
-    );
-
-    await query(
-      `
-      INSERT INTO transaccion_caja (
-        id_caja,
-        id_usuario,
-        monto_nuevo,
-        monto_anterior,
-        monto,
-        tipo_movimiento,
-        descripcion,
-        id_venta
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-      `,
-      [
-        idCaja,
-        parseInt(userId),
-        montoNuevo,
-        montoAnterior,
-        montoEfectivo,
-        'ingreso',
-        `Pago en efectivo registrado`,
-        idVenta
-      ]
-    );
-
-    console.log(`✅ Movimiento de caja registrado: +Bs ${montoEfectivo} (Caja ID: ${idCaja}, Tienda: ${tiendaId})`);
-  } catch (error) {
-    console.error("Error registrando movimiento en caja:", error);
-    throw new Error(error.message || "Error al registrar el movimiento en caja");
-  }
 };
 
 // ============================================
@@ -399,41 +327,8 @@ const getEntregasConSaldo = async (userInfo, dateFilter = null) => {
     const conSaldo = [];
     const completos = [];
 
-    for (const row of result.rows) {
-      const pagos = await getPagosByEntregaId(row.id_pedido);
-      const medidas = await getMedidaMasRecienteByClienteId(row.id_persona);
-
-      const lenteResult = await query(
-        `
-        SELECT 
-          l.tipo_lente,
-          o.nombre_organico,
-          m.nombre_material as nombre_montura,
-          m2.nombre_material as franela_nombre,
-          m3.nombre_material as estuche_nombre,
-          edl.total as total_lente
-        FROM entrega_detalle_lente edl
-        INNER JOIN lente l ON edl.id_lente = l.id_lente
-        INNER JOIN entrega_pendiente ep ON edl.id_entrega_pendiente = ep.id_entrega_pendiente
-        LEFT JOIN organico o ON l.id_organico = o.id_organico
-        LEFT JOIN material m ON l.id_montura = m.id_material
-        LEFT JOIN material m2 ON l.id_franela = m2.id_material
-        LEFT JOIN material m3 ON l.id_estuche = m3.id_material
-        WHERE ep.id_pedido = $1
-        LIMIT 1
-        `,
-        [row.id_pedido]
-      );
-
-      const lenteInfo = lenteResult.rows[0] || {};
-      const entregaData = {
-        ...row,
-        ...(medidas || {}),
-        ...lenteInfo,
-        pagos: pagos
-      };
-
-      const entrega = mapEntregaToFrontend(entregaData, pagos);
+    for (const row of await agregarDetalles(result.rows)) {
+      const entrega = mapEntregaToFrontend(row, row.pagos);
 
       if (row.estado_pago === "Completo") {
         completos.push(entrega);
@@ -445,7 +340,7 @@ const getEntregasConSaldo = async (userInfo, dateFilter = null) => {
     return { conSaldo, completos };
   } catch (error) {
     console.error("Error en getEntregasConSaldo service:", error);
-    return { conSaldo: [], completos: [] };
+    throw new Error("Error al obtener las entregas");
   }
 };
 
@@ -531,41 +426,8 @@ const getEntregas = async (userInfo, dateFilter = null) => {
     const conSaldo = [];
     const completos = [];
 
-    for (const row of result.rows) {
-      const pagos = await getPagosByEntregaId(row.id_pedido);
-      const medidas = await getMedidaMasRecienteByClienteId(row.id_persona);
-
-      const lenteResult = await query(
-        `
-        SELECT 
-          l.tipo_lente,
-          o.nombre_organico,
-          m.nombre_material as nombre_montura,
-          m2.nombre_material as franela_nombre,
-          m3.nombre_material as estuche_nombre,
-          edl.total as total_lente
-        FROM entrega_detalle_lente edl
-        INNER JOIN lente l ON edl.id_lente = l.id_lente
-        INNER JOIN entrega_pendiente ep ON edl.id_entrega_pendiente = ep.id_entrega_pendiente
-        LEFT JOIN organico o ON l.id_organico = o.id_organico
-        LEFT JOIN material m ON l.id_montura = m.id_material
-        LEFT JOIN material m2 ON l.id_franela = m2.id_material
-        LEFT JOIN material m3 ON l.id_estuche = m3.id_material
-        WHERE ep.id_pedido = $1
-        LIMIT 1
-        `,
-        [row.id_pedido]
-      );
-
-      const lenteInfo = lenteResult.rows[0] || {};
-      const entregaData = {
-        ...row,
-        ...(medidas || {}),
-        ...lenteInfo,
-        pagos: pagos
-      };
-
-      const entrega = mapEntregaToFrontend(entregaData, pagos);
+    for (const row of await agregarDetalles(result.rows)) {
+      const entrega = mapEntregaToFrontend(row, row.pagos);
 
       if (row.estado_pago === "Completo") {
         completos.push(entrega);
@@ -577,7 +439,7 @@ const getEntregas = async (userInfo, dateFilter = null) => {
     return { conSaldo, completos };
   } catch (error) {
     console.error("Error en getEntregas service:", error);
-    return { conSaldo: [], completos: [] };
+    throw new Error("Error al obtener las entregas");
   }
 };
 
@@ -770,166 +632,11 @@ const getHistorialPagos = async (id, userInfo) => {
 // ============================================
 
 const registrarPago = async (id, pagoData, registradoPor, userInfo) => {
-  try {
-    const { negocioId, userId } = userInfo;
-    const { monto, metodo, detalleMixto } = pagoData;
-
-    console.log("🔍 registrarPago service - id:", id, "monto:", monto, "metodo:", metodo);
-
-    if (!negocioId) {
-      throw new Error("ID de negocio requerido");
-    }
-
-    const idNum = parseInt(id);
-    if (isNaN(idNum)) {
-      throw new Error("ID de entrega inválido");
-    }
-
-    const entregaResult = await query(
-      `
-      SELECT 
-        p.id_pedido,
-        p.id_cliente,
-        p.id_tienda,
-        p.total,
-        p.estado_pago,
-        p.codigo_pedido
-      FROM entrega_pendiente ep
-      INNER JOIN pedido p ON ep.id_pedido = p.id_pedido
-      INNER JOIN tienda t ON p.id_tienda = t.id_tienda
-      WHERE ep.id_entrega_pendiente = $1 AND t.id_negocio = $2
-      `,
-      [idNum, parseInt(negocioId)]
-    );
-
-    if (entregaResult.rows.length === 0) {
-      throw new Error("Entrega no encontrada");
-    }
-
-    const pedido = entregaResult.rows[0];
-    const totalPedido = parseFloat(pedido.total || 0);
-    const tiendaId = pedido.id_tienda;
-
-    const pagosActualesResult = await query(
-      `
-      SELECT COALESCE(SUM(monto_pagado), 0) as total_pagado
-      FROM venta
-      WHERE id_pedido = $1
-      `,
-      [pedido.id_pedido]
-    );
-
-    const montoPagadoActual = parseFloat(pagosActualesResult.rows[0].total_pagado || 0);
-    const nuevoMontoPagado = montoPagadoActual + monto;
-
-    if (nuevoMontoPagado > totalPedido) {
-      throw new Error(`El monto total pagado (${nuevoMontoPagado.toFixed(2)}) excede el total del pedido (${totalPedido.toFixed(2)})`);
-    }
-
-    let nuevoEstadoPago = "Parcial";
-    if (nuevoMontoPagado >= totalPedido) {
-      nuevoEstadoPago = "Completo";
-    }
-
-    let montoEfectivo = 0;
-    let montoQR = 0;
-    let metodoPago = metodo;
-
-    if (metodo === "Mixto" && detalleMixto) {
-      montoEfectivo = detalleMixto.efectivo;
-      montoQR = detalleMixto.qr;
-      metodoPago = "Mixto";
-    } else if (metodo === "Efectivo") {
-      montoEfectivo = monto;
-    } else if (metodo === "QR") {
-      montoQR = monto;
-    }
-
-    const ventaResult = await query(
-      `
-      INSERT INTO venta (
-        id_pedido,
-        id_usuario,
-        monto_pagado,
-        metodo_pago,
-        monto_efectivo,
-        monto_qr,
-        descripcion
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-      RETURNING id_venta
-      `,
-      [
-        pedido.id_pedido,
-        parseInt(userId),
-        monto,
-        metodoPago,
-        montoEfectivo,
-        montoQR,
-        `Pago registrado por ${registradoPor}`
-      ]
-    );
-
-    const idVenta = ventaResult.rows[0].id_venta;
-
-    await query(
-      `
-      UPDATE pedido 
-      SET estado_pago = $1 
-      WHERE id_pedido = $2
-      `,
-      [nuevoEstadoPago, pedido.id_pedido]
-    );
-
-    const saldoPendiente = totalPedido - nuevoMontoPagado;
-
-    const pagoPendienteResult = await query(
-      `
-      SELECT id_pago_pendiente 
-      FROM pago_pendiente 
-      WHERE id_pedido = $1
-      `,
-      [pedido.id_pedido]
-    );
-
-    if (pagoPendienteResult.rows.length > 0) {
-      await query(
-        `
-        UPDATE pago_pendiente 
-        SET monto_pagado = $1,
-            saldo_pendiente = $2,
-            estado_pago = $3
-        WHERE id_pedido = $4
-        `,
-        [nuevoMontoPagado, saldoPendiente, nuevoEstadoPago, pedido.id_pedido]
-      );
-    } else {
-      await query(
-        `
-        INSERT INTO pago_pendiente (
-          id_pedido,
-          total,
-          monto_pagado,
-          saldo_pendiente,
-          estado_pago
-        ) VALUES ($1, $2, $3, $4, $5)
-        `,
-        [pedido.id_pedido, totalPedido, nuevoMontoPagado, saldoPendiente, nuevoEstadoPago]
-      );
-    }
-
-    if (montoEfectivo > 0) {
-      await registrarMovimientoCaja(tiendaId, userId, montoEfectivo, idVenta);
-    } else {
-      console.log("ℹ️ No se registra movimiento en caja (pago con QR o sin efectivo)");
-    }
-
-    const entregaActualizada = await getEntregaById(id, userInfo);
-
-    return entregaActualizada;
-  } catch (error) {
-    console.error("Error en registrarPago service:", error);
-    throw new Error(error.message || "Error al registrar el pago");
+  if (!userInfo.negocioId) {
+    throw new Error("ID de negocio requerido");
   }
+  await registrarPagoPedido(id, pagoData, registradoPor, userInfo);
+  return await getEntregaById(id, userInfo);
 };
 
 // ============================================

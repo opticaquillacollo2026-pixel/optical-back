@@ -1,5 +1,5 @@
 // src/services/materialesService.js
-const { query } = require("../../db");
+const { query, withTransaction } = require("../../db");
 
 // ============================================
 // UTILIDADES
@@ -179,7 +179,7 @@ const getMaterialById = async (id, negocioId) => {
   }
 };
 
-const createMaterial = async (data, negocioId) => {
+const createMaterial = (data, negocioId) => withTransaction(async () => {
   try {
     const { nombre, tipo, codigo, precioCompra, precioVenta, stockPorTienda, stockMinimoPorTienda, tiendasSeleccionadas } = data;
 
@@ -253,9 +253,9 @@ const createMaterial = async (data, negocioId) => {
     console.error("Error en createMaterial service:", error);
     throw new Error(error.message || "Error al crear el material");
   }
-};
+});
 
-const updateMaterial = async (id, data, negocioId) => {
+const updateMaterial = (id, data, negocioId) => withTransaction(async () => {
   try {
     const { nombre, tipo, codigo, precioCompra, precioVenta, stockPorTienda, stockMinimoPorTienda, tiendasSeleccionadas } = data;
 
@@ -452,9 +452,9 @@ const updateMaterial = async (id, data, negocioId) => {
     console.error("Error en updateMaterial service:", error);
     throw new Error(error.message || "Error al actualizar el material");
   }
-};
+});
 
-const deleteMaterial = async (id, negocioId) => {
+const deleteMaterial = (id, negocioId) => withTransaction(async () => {
   try {
     console.log("🔍 deleteMaterial service - id:", id, "negocioId:", negocioId);
 
@@ -488,9 +488,12 @@ const deleteMaterial = async (id, negocioId) => {
     return true;
   } catch (error) {
     console.error("Error en deleteMaterial service:", error);
+    if (error.code === "23503") {
+      throw new Error("No se puede eliminar: el material tiene ventas o movimientos de stock registrados");
+    }
     throw new Error(error.message || "Error al eliminar el material");
   }
-};
+});
 
 /**
  * Registrar un movimiento de stock en la tabla movimientos_stock
@@ -512,14 +515,15 @@ const registrarMovimientoStock = async (idMaterialTienda, idUsuario, cantidadAnt
     console.log("✅ Movimiento de stock registrado correctamente");
   } catch (error) {
     console.error("Error al registrar movimiento de stock:", error);
-    // No lanzamos el error para que no interrumpa la operación principal
+    // El cambio de stock y su registro se guardan juntos o no se guarda ninguno.
+    throw error;
   }
 };
 
 /**
  * Agregar stock a un material en una tienda específica
  */
-const addStock = async (materialId, tiendaId, cantidad, negocioId, userId) => {
+const addStock = (materialId, tiendaId, cantidad, negocioId, userId) => withTransaction(async () => {
   try {
     console.log("🔍 addStock service - materialId:", materialId, "tiendaId:", tiendaId, "cantidad:", cantidad, "negocioId:", negocioId, "userId:", userId);
 
@@ -543,6 +547,11 @@ const addStock = async (materialId, tiendaId, cantidad, negocioId, userId) => {
       throw new Error("ID de usuario inválido");
     }
 
+    if (!Number.isInteger(Number(cantidad)) || Number(cantidad) <= 0) {
+      throw new Error("La cantidad debe ser un entero mayor a 0");
+    }
+    cantidad = Number(cantidad);
+
     const existing = await getMaterialById(materialIdNum, negocioId);
     if (!existing) {
       throw new Error("Material no encontrado");
@@ -558,7 +567,7 @@ const addStock = async (materialId, tiendaId, cantidad, negocioId, userId) => {
 
     // Obtener el stock actual antes de la actualización
     const stockActualResult = await query(
-      'SELECT id_material_tienda, stock FROM material_tienda WHERE id_material = $1 AND id_tienda = $2',
+      'SELECT id_material_tienda, stock FROM material_tienda WHERE id_material = $1 AND id_tienda = $2 FOR UPDATE',
       [materialIdNum, tiendaIdNum]
     );
 
@@ -602,12 +611,12 @@ const addStock = async (materialId, tiendaId, cantidad, negocioId, userId) => {
     console.error("Error en addStock service:", error);
     throw new Error(error.message || "Error al agregar stock");
   }
-};
+});
 
 /**
  * Transferir stock entre tiendas
  */
-const transferStock = async (materialId, tiendaOrigen, tiendaDestino, cantidad, negocioId, userId) => {
+const transferStock = (materialId, tiendaOrigen, tiendaDestino, cantidad, negocioId, userId) => withTransaction(async () => {
   try {
     console.log("🔍 transferStock service - materialId:", materialId, "origen:", tiendaOrigen, "destino:", tiendaDestino, "cantidad:", cantidad, "negocioId:", negocioId, "userId:", userId);
 
@@ -636,14 +645,23 @@ const transferStock = async (materialId, tiendaOrigen, tiendaDestino, cantidad, 
       throw new Error("ID de usuario inválido");
     }
 
+    if (!Number.isInteger(Number(cantidad)) || Number(cantidad) <= 0) {
+      throw new Error("La cantidad debe ser un entero mayor a 0");
+    }
+    cantidad = Number(cantidad);
+
     const existing = await getMaterialById(materialIdNum, negocioId);
     if (!existing) {
       throw new Error("Material no encontrado");
     }
 
+    if (tiendaOrigenNum === tiendaDestinoNum) {
+      throw new Error("La tienda de origen y destino deben ser distintas");
+    }
+
     // Obtener stock de la tienda origen
     const stockOrigenResult = await query(
-      'SELECT id_material_tienda, stock FROM material_tienda WHERE id_material = $1 AND id_tienda = $2',
+      'SELECT id_material_tienda, stock FROM material_tienda WHERE id_material = $1 AND id_tienda = $2 FOR UPDATE',
       [materialIdNum, tiendaOrigenNum]
     );
     
@@ -660,7 +678,7 @@ const transferStock = async (materialId, tiendaOrigen, tiendaDestino, cantidad, 
 
     // Obtener stock actual de la tienda destino
     const stockDestinoResult = await query(
-      'SELECT id_material_tienda, stock FROM material_tienda WHERE id_material = $1 AND id_tienda = $2',
+      'SELECT id_material_tienda, stock FROM material_tienda WHERE id_material = $1 AND id_tienda = $2 FOR UPDATE',
       [materialIdNum, tiendaDestinoNum]
     );
 
@@ -720,7 +738,7 @@ const transferStock = async (materialId, tiendaOrigen, tiendaDestino, cantidad, 
     console.error("Error en transferStock service:", error);
     throw new Error(error.message || "Error al transferir stock");
   }
-};
+});
 
 // ============================================
 // TIPOS DE MATERIAL

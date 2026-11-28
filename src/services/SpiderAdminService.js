@@ -1,5 +1,5 @@
 // src/services/SpiderAdminService.js
-const { query } = require("../../db");
+const { query, withTransaction } = require("../../db");
 
 // ============================================
 // FUNCIONES DE UTILIDAD
@@ -612,7 +612,7 @@ const getAllPayments = async () => {
   }
 };
 
-const registerPayment = async ({ adminId, storeId, monto, metodo, pagoEfectivo, pagoQR }) => {
+const registerPayment = ({ adminId, storeId, monto, metodo, pagoEfectivo, pagoQR }) => withTransaction(async () => {
   try {
     const storeCheck = await query(
       `SELECT id_tienda FROM tienda WHERE id_tienda = $1 AND estado != 'eliminado'`,
@@ -642,7 +642,7 @@ const registerPayment = async ({ adminId, storeId, monto, metodo, pagoEfectivo, 
         id_admin,
         estado,
         fecha_pago
-      ) VALUES ($1, $2, $3, $4, $5, $6, 'completado', NOW())
+      ) VALUES ($1, $2, $3, $4, $5, $6, 'completado', TIMEZONE('America/La_Paz', NOW()))
       RETURNING 
         id_pago as id,
         id_tienda as tienda_id,
@@ -693,7 +693,7 @@ const registerPayment = async ({ adminId, storeId, monto, metodo, pagoEfectivo, 
     console.error("Error en registerPayment:", error);
     throw new Error(error.message || "Error al registrar pago");
   }
-};
+});
 
 // ============================================
 // FUNCIONES DE SOLICITUDES
@@ -756,7 +756,7 @@ const getRequests = async () => {
   }
 };
 
-const approveRequest = async ({ requestId, adminId }) => {
+const approveRequest = ({ requestId, adminId }) => withTransaction(async () => {
   try {
     const getQuery = `
       SELECT 
@@ -817,7 +817,7 @@ const approveRequest = async ({ requestId, adminId }) => {
 
       await query(
         `UPDATE solicitud_tienda
-         SET estado = 'aprobada', fecha_respuesta = NOW()
+         SET estado = 'aprobada', fecha_respuesta = TIMEZONE('America/La_Paz', NOW())
          WHERE id_solicitud = $1`,
         [requestId]
       );
@@ -927,7 +927,7 @@ const approveRequest = async ({ requestId, adminId }) => {
     const updateQuery = `
       UPDATE solicitud_tienda
       SET estado = 'aprobada', 
-          fecha_respuesta = NOW(),
+          fecha_respuesta = TIMEZONE('America/La_Paz', NOW()),
           id_tienda = $1,
           id_negocio = $2
       WHERE id_solicitud = $3
@@ -973,13 +973,13 @@ const approveRequest = async ({ requestId, adminId }) => {
     console.error("Error en approveRequest:", error);
     throw new Error(error.message || "Error al aprobar solicitud");
   }
-};
+});
 
 const rejectRequest = async (requestId) => {
   try {
     const updateQuery = `
       UPDATE solicitud_tienda
-      SET estado = 'rechazada', fecha_respuesta = NOW()
+      SET estado = 'rechazada', fecha_respuesta = TIMEZONE('America/La_Paz', NOW())
       WHERE id_solicitud = $1 AND estado = 'pendiente'
       RETURNING 
         id_solicitud as id,

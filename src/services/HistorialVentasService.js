@@ -950,6 +950,7 @@ const reingresarStockMaterial = async (client, idMaterial, tiendaId, cantidad, u
     SELECT stock, id_material_tienda
     FROM material_tienda
     WHERE id_material = $1 AND id_tienda = $2
+    FOR UPDATE
     `,
     [parseInt(idMaterial), parseInt(tiendaId)]
   );
@@ -959,6 +960,9 @@ const reingresarStockMaterial = async (client, idMaterial, tiendaId, cantidad, u
     console.log(`ℹ️ Material ${idMaterial} sin registro en tienda ${tiendaId}. No se reingresa stock.`);
     return false;
   }
+
+  // stock NULL = material sin control: no convertirlo en controlado.
+  if (stockResult.rows[0].stock === null) return false;
 
   const stockAnterior = parseInt(stockResult.rows[0].stock) || 0;
   const idMaterialTienda = stockResult.rows[0].id_material_tienda;
@@ -1039,6 +1043,7 @@ const anularVenta = async (id, userInfo) => {
       INNER JOIN pedido p ON v.id_pedido = p.id_pedido
       INNER JOIN tienda t ON p.id_tienda = t.id_tienda
       WHERE v.id_venta = $1 AND t.id_negocio = $2
+      FOR UPDATE OF p
       `,
       [idNum, parseInt(negocioId)]
     );
@@ -1050,8 +1055,16 @@ const anularVenta = async (id, userInfo) => {
     const venta = ventaResult.rows[0];
     const idPedido = venta.id_pedido;
     const tiendaIdPedido = venta.id_tienda;
-    const totalEfectivoVenta = parseFloat(venta.monto_efectivo || 0);
-    const totalQRVenta = parseFloat(venta.monto_qr || 0);
+
+    // Anular elimina el pedido completo: hay que devolver TODOS sus pagos,
+    // no solo el de la fila elegida en el historial.
+    const pagosPedido = await client.query(
+      `SELECT COALESCE(SUM(monto_efectivo), 0) AS efectivo, COALESCE(SUM(monto_qr), 0) AS qr
+       FROM venta WHERE id_pedido = $1`,
+      [idPedido]
+    );
+    const totalEfectivoVenta = parseFloat(pagosPedido.rows[0].efectivo);
+    const totalQRVenta = parseFloat(pagosPedido.rows[0].qr);
 
     console.log(`💰 Venta ${venta.codigo_pedido} - Efectivo: ${totalEfectivoVenta} Bs, QR: ${totalQRVenta} Bs`);
 
@@ -1201,14 +1214,19 @@ const anularVenta = async (id, userInfo) => {
 
     // 10. OBTENER EL TOTAL ACTUAL DE LA CAJA
     const cajaActual = await client.query(
-      `SELECT total FROM caja WHERE id_caja = $1`,
+      `SELECT total FROM caja WHERE id_caja = $1 FOR UPDATE`,
       [idCaja]
     );
     const totalActual = parseFloat(cajaActual.rows[0]?.total || 0);
 
     // 11. SI HAY EFECTIVO QUE DEVOLVER, RESTAR DE LA CAJA
     if (totalEfectivoVenta > 0) {
-      const nuevoTotal = Math.max(0, totalActual - totalEfectivoVenta);
+      if (totalActual < totalEfectivoVenta) {
+        throw new Error(
+          `La caja tiene Bs ${totalActual.toFixed(2)} y se deben devolver Bs ${totalEfectivoVenta.toFixed(2)}. Registra un ingreso antes de anular.`
+        );
+      }
+      const nuevoTotal = Math.round((totalActual - totalEfectivoVenta) * 100) / 100;
 
       console.log(`💰 Caja: total actual ${totalActual} Bs, restando ${totalEfectivoVenta} Bs = ${nuevoTotal} Bs`);
 
@@ -1253,49 +1271,27 @@ const anularVenta = async (id, userInfo) => {
           totalActual,
           totalEfectivoVenta,
           `ANULACIÓN - Devolución efectivo Venta ${venta.codigo_pedido}`,
-          idNum
+          null
         ]
       );
 
       console.log(`✅ Registrado egreso de ${totalEfectivoVenta} Bs por anulación`);
     }
 
-    // 12. ELIMINAR LA TRANSACCIÓN ORIGINAL DE CAJA (si existe)
+    // 12. CONSERVAR EL HISTORIAL DE CAJA: el ingreso original y el egreso quedan
+    //     registrados, solo se desvinculan de la venta que se va a borrar.
     await client.query(
-      `DELETE FROM transaccion_caja WHERE id_venta = $1 AND id_caja = $2`,
-      [idNum, idCaja]
-    );
-    console.log(`✅ Eliminada transacción de caja original`);
-
-    // 13. ELIMINAR EL REGISTRO DE VENTA
-    await client.query(
-      `DELETE FROM venta WHERE id_venta = $1`,
-      [idNum]
+      `UPDATE transaccion_caja
+       SET id_venta = NULL,
+           descripcion = COALESCE(descripcion, '') || $2
+       WHERE id_venta IN (SELECT id_venta FROM venta WHERE id_pedido = $1)`,
+      [idPedido, ` (venta ${venta.codigo_pedido} anulada)`]
     );
 
-    // 14. VERIFICAR SI QUEDAN MÁS VENTAS PARA ESTE PEDIDO
-    const ventasRestantes = await client.query(
-      `SELECT COUNT(*) as total FROM venta WHERE id_pedido = $1`,
-      [idPedido]
-    );
-
-    const restantes = parseInt(ventasRestantes.rows[0]?.total || 0);
-
-    // 15. SI NO QUEDAN MÁS VENTAS, ELIMINAR EL PEDIDO
-    if (restantes === 0) {
-      await client.query(
-        `DELETE FROM pago_pendiente WHERE id_pedido = $1`,
-        [idPedido]
-      );
-
-      await client.query(
-        `DELETE FROM pedido WHERE id_pedido = $1`,
-        [idPedido]
-      );
-      console.log(`✅ Pedido ${venta.codigo_pedido} eliminado (sin ventas restantes)`);
-    } else {
-      console.log(`ℹ️ Quedan ${restantes} ventas para el pedido ${venta.codigo_pedido}, no se elimina`);
-    }
+    // 13. ELIMINAR PAGOS Y PEDIDO
+    await client.query(`DELETE FROM venta WHERE id_pedido = $1`, [idPedido]);
+    await client.query(`DELETE FROM pago_pendiente WHERE id_pedido = $1`, [idPedido]);
+    await client.query(`DELETE FROM pedido WHERE id_pedido = $1`, [idPedido]);
 
     await client.query('COMMIT');
 

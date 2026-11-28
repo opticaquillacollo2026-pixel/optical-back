@@ -1,5 +1,7 @@
 // src/services/EntregasPendientesService.js
-const { query } = require("../../db");
+const { query, withTransaction } = require("../../db");
+const { agregarDetalles } = require("./EntregaDetalleService");
+const { registrarPagoPedido, entregarPedido } = require("./PagoPedidoService");
 
 // ============================================
 // MAPEO DE DATOS
@@ -234,8 +236,9 @@ const applyDateFilters = (queryText, params, dateFilter) => {
     }
   }
 
-  if (filterQuery && dateFilter.includeHistoricalPending && type === "today") {
-    // Mantener el ámbito de negocio y tienda: la excepción solo afecta la fecha.
+  if (filterQuery) {
+    // La fecha solo acota lo ya terminado: los pendientes se muestran siempre.
+    // El ámbito de negocio y tienda se mantiene.
     filterQuery = ` AND (ep.estado_entrega = 'Pendiente' OR (${filterQuery.replace(/^\s*AND\s+/i, "")}))`;
   }
   return { queryText: queryText + filterQuery, params };
@@ -326,43 +329,8 @@ const getEntregas = async (soloPendientes, userInfo, dateFilter = null) => {
     const pendientes = [];
     const entregadas = [];
 
-    for (const row of result.rows) {
-      const pagos = await getPagosByEntregaId(row.id_pedido);
-
-      // ✅ CAMBIO: obtener medida más reciente del cliente desde la tabla `medida`
-      const medidas = await getMedidaMasRecienteByClienteId(row.id_persona);
-
-      const lenteResult = await query(
-        `
-        SELECT 
-          l.tipo_lente,
-          o.nombre_organico,
-          m.nombre_material as nombre_montura,
-          m2.nombre_material as franela_nombre,
-          m3.nombre_material as estuche_nombre,
-          edl.total as total_lente
-        FROM entrega_detalle_lente edl
-        INNER JOIN lente l ON edl.id_lente = l.id_lente
-        INNER JOIN entrega_pendiente ep ON edl.id_entrega_pendiente = ep.id_entrega_pendiente
-        LEFT JOIN organico o ON l.id_organico = o.id_organico
-        LEFT JOIN material m ON l.id_montura = m.id_material
-        LEFT JOIN material m2 ON l.id_franela = m2.id_material
-        LEFT JOIN material m3 ON l.id_estuche = m3.id_material
-        WHERE ep.id_pedido = $1
-        LIMIT 1
-        `,
-        [row.id_pedido]
-      );
-
-      const lenteInfo = lenteResult.rows[0] || {};
-      const entregaData = {
-        ...row,
-        ...(medidas || {}),
-        ...lenteInfo,
-        pagos: pagos
-      };
-
-      const entrega = mapEntregaToFrontend(entregaData, pagos);
+    for (const row of await agregarDetalles(result.rows)) {
+      const entrega = mapEntregaToFrontend(row, row.pagos);
 
       if (row.estado_entrega === "Pendiente") {
         pendientes.push(entrega);
@@ -374,7 +342,7 @@ const getEntregas = async (soloPendientes, userInfo, dateFilter = null) => {
     return { pendientes, entregadas };
   } catch (error) {
     console.error("Error en getEntregas service:", error);
-    return { pendientes: [], entregadas: [] };
+    throw new Error("Error al obtener las entregas");
   }
 };
 
@@ -522,7 +490,7 @@ const getEntregaByVentaId = async (ventaId, userInfo) => {
 // POST - CREAR UNA NUEVA ENTREGA
 // ============================================
 
-const crearEntrega = async (data, userInfo) => {
+const crearEntrega = (data, userInfo) => withTransaction(async () => {
   try {
     const { negocioId, userId } = userInfo;
     const {
@@ -553,11 +521,12 @@ const crearEntrega = async (data, userInfo) => {
     // 1. Buscar o crear el cliente
     let clienteResult = await query(
       `
-      SELECT id_persona 
-      FROM persona 
-      WHERE nombre ILIKE $1 AND apellido ILIKE $2
+      SELECT per.id_persona 
+      FROM persona per
+      INNER JOIN persona_negocio pn ON pn.id_persona = per.id_persona AND pn.id_negocio = $3
+      WHERE per.nombre ILIKE $1 AND per.apellido ILIKE $2
       `,
-      [clientName.split(' ')[0] || '', clientName.split(' ').slice(1).join(' ') || '']
+      [clientName.split(' ')[0] || '', clientName.split(' ').slice(1).join(' ') || '', parseInt(negocioId)]
     );
 
     let idCliente;
@@ -745,7 +714,7 @@ const crearEntrega = async (data, userInfo) => {
     console.error("Error en crearEntrega service:", error);
     throw new Error(error.message || "Error al crear la entrega");
   }
-};
+});
 
 // ============================================
 // PATCH - ACTUALIZAR UNA ENTREGA
@@ -774,6 +743,10 @@ const actualizarEntrega = async (id, data, userInfo) => {
     const updates = [];
     const params = [];
     let paramIndex = 1;
+
+    if (data.estadoEntrega && !["Pendiente", "Entregado", "Cancelado"].includes(data.estadoEntrega)) {
+      throw new Error("Estado de entrega inválido");
+    }
 
     if (data.estadoEntrega) {
       updates.push(`estado_entrega = $${paramIndex}`);
@@ -806,46 +779,12 @@ const actualizarEntrega = async (id, data, userInfo) => {
 // PATCH - MARCAR ENTREGA COMO ENTREGADA
 // ============================================
 
-const marcarEntregado = async (id, userInfo) => {
-  try {
-    const { negocioId, userId } = userInfo;
-
-    console.log("🔍 marcarEntregado service - id:", id, "userId:", userId);
-
-    if (!negocioId) {
-      throw new Error("ID de negocio requerido");
-    }
-
-    const idNum = parseInt(id);
-    if (isNaN(idNum)) {
-      throw new Error("ID de entrega inválido");
-    }
-
-    const existing = await getEntregaById(id, userInfo);
-    if (!existing) {
-      throw new Error("Entrega no encontrada");
-    }
-
-    if (existing.estadoEntrega === "Entregado") {
-      throw new Error("Esta entrega ya fue marcada como entregada");
-    }
-
-    await query(
-      `
-      UPDATE entrega_pendiente 
-      SET estado_entrega = 'Entregado', 
-          fecha_entrega = TIMEZONE('America/La_Paz', NOW()),
-          id_usuario = $1
-      WHERE id_entrega_pendiente = $2
-      `,
-      [parseInt(userId), idNum]
-    );
-
-    return await getEntregaById(id, userInfo);
-  } catch (error) {
-    console.error("Error en marcarEntregado service:", error);
-    throw new Error(error.message || "Error al marcar la entrega como entregada");
+const marcarEntregado = async (id, userInfo, pago = null) => {
+  if (!userInfo.negocioId) {
+    throw new Error("ID de negocio requerido");
   }
+  await entregarPedido(id, userInfo, pago);
+  return await getEntregaById(id, userInfo);
 };
 
 // ============================================
@@ -853,157 +792,18 @@ const marcarEntregado = async (id, userInfo) => {
 // ============================================
 
 const registrarPago = async (id, pagoData, registradoPor, userInfo) => {
-  try {
-    const { negocioId, userId } = userInfo;
-    const { monto, metodo, detalleMixto } = pagoData;
-
-    console.log("🔍 registrarPago service - id:", id, "monto:", monto, "metodo:", metodo);
-
-    if (!negocioId) {
-      throw new Error("ID de negocio requerido");
-    }
-
-    const idNum = parseInt(id);
-    if (isNaN(idNum)) {
-      throw new Error("ID de entrega inválido");
-    }
-
-    const entregaResult = await query(
-      `
-      SELECT 
-        p.id_pedido,
-        p.id_cliente,
-        p.id_tienda,
-        p.total,
-        p.estado_pago,
-        p.codigo_pedido
-      FROM entrega_pendiente ep
-      INNER JOIN pedido p ON ep.id_pedido = p.id_pedido
-      WHERE ep.id_entrega_pendiente = $1
-      `,
-      [idNum]
-    );
-
-    if (entregaResult.rows.length === 0) {
-      throw new Error("Entrega no encontrada");
-    }
-
-    const pedido = entregaResult.rows[0];
-    const totalPedido = parseFloat(pedido.total || 0);
-
-    const pagosActualesResult = await query(
-      `
-      SELECT COALESCE(SUM(monto_pagado), 0) as total_pagado
-      FROM venta
-      WHERE id_pedido = $1
-      `,
-      [pedido.id_pedido]
-    );
-
-    const montoPagadoActual = parseFloat(pagosActualesResult.rows[0].total_pagado || 0);
-    const nuevoMontoPagado = montoPagadoActual + monto;
-
-    if (nuevoMontoPagado > totalPedido) {
-      throw new Error(`El monto total pagado (${nuevoMontoPagado.toFixed(2)}) excede el total del pedido (${totalPedido.toFixed(2)})`);
-    }
-
-    const nuevoEstadoPago = nuevoMontoPagado >= totalPedido ? "Completo" : "Parcial";
-
-    let montoEfectivo = 0;
-    let montoQR = 0;
-    let metodoPago = metodo;
-
-    if (metodo === "Mixto" && detalleMixto) {
-      montoEfectivo = detalleMixto.efectivo;
-      montoQR = detalleMixto.qr;
-      metodoPago = "Mixto";
-    } else if (metodo === "Efectivo") {
-      montoEfectivo = monto;
-    } else if (metodo === "QR") {
-      montoQR = monto;
-    }
-
-    await query(
-      `
-      INSERT INTO venta (
-        id_pedido,
-        id_usuario,
-        monto_pagado,
-        metodo_pago,
-        monto_efectivo,
-        monto_qr,
-        descripcion
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-      `,
-      [
-        pedido.id_pedido,
-        parseInt(userId),
-        monto,
-        metodoPago,
-        montoEfectivo,
-        montoQR,
-        `Pago registrado por ${registradoPor}`
-      ]
-    );
-
-    await query(
-      `
-      UPDATE pedido 
-      SET estado_pago = $1 
-      WHERE id_pedido = $2
-      `,
-      [nuevoEstadoPago, pedido.id_pedido]
-    );
-
-    const saldoPendiente = totalPedido - nuevoMontoPagado;
-
-    const pagoPendienteResult = await query(
-      `
-      SELECT id_pago_pendiente 
-      FROM pago_pendiente 
-      WHERE id_pedido = $1
-      `,
-      [pedido.id_pedido]
-    );
-
-    if (pagoPendienteResult.rows.length > 0) {
-      await query(
-        `
-        UPDATE pago_pendiente 
-        SET monto_pagado = $1,
-            saldo_pendiente = $2,
-            estado_pago = $3
-        WHERE id_pedido = $4
-        `,
-        [nuevoMontoPagado, saldoPendiente, nuevoEstadoPago, pedido.id_pedido]
-      );
-    } else {
-      await query(
-        `
-        INSERT INTO pago_pendiente (
-          id_pedido,
-          total,
-          monto_pagado,
-          saldo_pendiente,
-          estado_pago
-        ) VALUES ($1, $2, $3, $4, $5)
-        `,
-        [pedido.id_pedido, totalPedido, nuevoMontoPagado, saldoPendiente, nuevoEstadoPago]
-      );
-    }
-
-    return await getEntregaById(id, userInfo);
-  } catch (error) {
-    console.error("Error en registrarPago service:", error);
-    throw new Error(error.message || "Error al registrar el pago");
+  if (!userInfo.negocioId) {
+    throw new Error("ID de negocio requerido");
   }
+  await registrarPagoPedido(id, pagoData, registradoPor, userInfo);
+  return await getEntregaById(id, userInfo);
 };
 
 // ============================================
 // DELETE - ELIMINAR UNA ENTREGA
 // ============================================
 
-const eliminarEntrega = async (id, userInfo) => {
+const eliminarEntrega = (id, userInfo) => withTransaction(async () => {
   try {
     const { negocioId } = userInfo;
 
@@ -1052,7 +852,7 @@ const eliminarEntrega = async (id, userInfo) => {
     console.error("Error en eliminarEntrega service:", error);
     throw new Error(error.message || "Error al eliminar la entrega");
   }
-};
+});
 
 // ============================================
 // GET - ESTADÍSTICAS DE ENTREGAS
