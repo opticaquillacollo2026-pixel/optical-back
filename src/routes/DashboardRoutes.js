@@ -23,6 +23,7 @@ router.get("/sales-variation-by-store", authenticate, dashboardController.getSal
 // Obtener progreso de meta diaria por tienda
 router.get("/daily-goal-by-store", authenticate, dashboardController.getDailyGoalProgressByStore);
 
-router.get("/permi", authenticate, dashboardController.getPermi);
+// Pública a propósito: la consulta UptimeRobot. Solo devuelve el catálogo de permisos.
+router.get("/permi", dashboardController.getPermi);
 
 module.exports = router;
