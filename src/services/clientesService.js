@@ -313,6 +313,15 @@ const deleteCliente = async (id, negocioId) => {
       throw new Error("Cliente no encontrado en este negocio");
     }
 
+    // El personal comparte la tabla persona: eliminarlo como cliente afectaría su cuenta.
+    const personal = await query(
+      `SELECT 1 FROM usuario WHERE id_persona = $1 AND estado != 'eliminado' LIMIT 1`,
+      [id]
+    );
+    if (personal.rows.length > 0) {
+      throw new Error("Esta persona es parte del personal. Gestiónala desde Usuarios.");
+    }
+
     await query(`UPDATE persona SET estado = 'eliminado' WHERE id_persona = $1`, [id]);
 
     return true;

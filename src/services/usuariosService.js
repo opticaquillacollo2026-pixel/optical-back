@@ -425,6 +425,12 @@ const updateUser = (userId, userData) => withTransaction(async () => {
   }
 });
 
+const esResponsable = async (userId) =>
+  (await query(
+    'SELECT 1 FROM negocio n INNER JOIN usuario u ON u.id_persona = n.responsable_id WHERE u.id_usuario = $1 LIMIT 1',
+    [userId]
+  )).rows.length > 0;
+
 const deleteUser = async (userId) => {
   try {
     const userCheck = await query(
@@ -439,6 +445,10 @@ const deleteUser = async (userId) => {
 
     if (user.id_rol === 1) {
       throw new Error("No se puede eliminar un Spider Admin");
+    }
+
+    if (await esResponsable(userId)) {
+      throw new Error("No se puede eliminar al administrador responsable del negocio");
     }
 
     await query("UPDATE usuario SET estado = 'eliminado' WHERE id_usuario = $1", [userId]);
@@ -464,6 +474,10 @@ const toggleUserStatus = async (userId) => {
 
     if (user.id_rol === 1) {
       throw new Error("No se puede cambiar el estado de un Spider Admin");
+    }
+
+    if (user.estado === 'activo' && await esResponsable(userId)) {
+      throw new Error("No se puede desactivar al administrador responsable del negocio");
     }
 
     const newStatus = user.estado === 'activo' ? 'inactivo' : 'activo';
@@ -633,7 +647,12 @@ const getNegocioResponsable = async (negocioId) => {
   try {
     if (!negocioId) return null;
     const result = await query(
-      `SELECT responsable_id FROM negocio WHERE id_negocio = $1`,
+      // negocio guarda la persona; quien consulta compara contra el id de usuario.
+      `SELECT u.id_usuario AS responsable_id
+       FROM negocio n
+       INNER JOIN usuario u ON u.id_persona = n.responsable_id AND u.estado != 'eliminado'
+       WHERE n.id_negocio = $1
+       ORDER BY u.id_usuario LIMIT 1`,
       [negocioId]
     );
     if (result.rows.length === 0) return null;

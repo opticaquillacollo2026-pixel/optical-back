@@ -227,46 +227,17 @@ const searchProductos = async (term, userInfo) => {
 // ============================================
 
 const generarCodigoVenta = async (tiendaId) => {
-  try {
-    const now = new Date();
-    const dia = String(now.getDate()).padStart(2, "0");
-    const mes = String(now.getMonth() + 1).padStart(2, "0");
-    const anio = String(now.getFullYear()).slice(-2);
-    const diaMesAnio = dia + mes + anio;
-
-    const result = await query(
-      `
-      SELECT codigo_pedido 
-      FROM pedido 
-      WHERE id_tienda = $1 
-        AND DATE(fecha_pedido) = CURRENT_DATE
-      ORDER BY id_pedido DESC 
-      LIMIT 1
-      `,
-      [parseInt(tiendaId)]
-    );
-
-    let numero = 1;
-    if (result.rows.length > 0) {
-      const ultimoCodigo = result.rows[0].codigo_pedido;
-      const partes = ultimoCodigo.split("-");
-      if (partes.length >= 2) {
-        const ultimoNumero = parseInt(partes[partes.length - 1]);
-        if (!isNaN(ultimoNumero)) {
-          numero = ultimoNumero + 1;
-        }
-      }
-    }
-
-    return `VTA${diaMesAnio}-${numero}`;
-  } catch (error) {
-    console.error("Error generando código de venta:", error);
-    const now = new Date();
-    const dia = String(now.getDate()).padStart(2, "0");
-    const mes = String(now.getMonth() + 1).padStart(2, "0");
-    const anio = String(now.getFullYear()).slice(-2);
-    return `VTA${dia}${mes}${anio}-${Date.now()}`;
-  }
+  // El número sigue al mayor código ya usado con el prefijo del día. No depende de la
+  // zona horaria de la base: con CURRENT_DATE (UTC) se repetían códigos desde las 20:00.
+  const { rows } = await query(
+    `SELECT d.prefijo,
+            COALESCE(MAX(SUBSTRING(p.codigo_pedido FROM '-([0-9]{1,9})$')::int), 0) + 1 AS numero
+     FROM (SELECT 'VTA' || TO_CHAR(NOW() AT TIME ZONE 'America/La_Paz', 'DDMMYY') AS prefijo) d
+     LEFT JOIN pedido p ON p.id_tienda = $1 AND p.codigo_pedido LIKE d.prefijo || '-%'
+     GROUP BY d.prefijo`,
+    [parseInt(tiendaId)]
+  );
+  return `${rows[0].prefijo}-${rows[0].numero}`;
 };
 
 // ============================================

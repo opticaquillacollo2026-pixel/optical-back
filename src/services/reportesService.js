@@ -1,6 +1,19 @@
 // src/services/reportesService.js
 const { query } = require("../../db");
 
+// "Hoy" en Bolivia. CURRENT_DATE usa la zona de la base (UTC) y desde las 20:00 es mañana.
+const HOY = "(NOW() AT TIME ZONE 'America/La_Paz')::date";
+
+/** Día de calendario en Bolivia. Acepta AAAA-MM-DD o una fecha/hora ISO. */
+const diaBolivia = (valor) => {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(valor)) return valor;
+  const partes = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/La_Paz", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date(valor));
+  const de = (tipo) => partes.find((p) => p.type === tipo).value;
+  return `${de("year")}-${de("month")}-${de("day")}`;
+};
+
 /**
  * Construir filtros de fecha para las consultas SQL
  */
@@ -12,24 +25,23 @@ const buildDateFilters = (filtros) => {
 
   switch (filterType) {
     case 'today':
-      whereClauses.push(`DATE(v.fecha_hora) = CURRENT_DATE`);
+      whereClauses.push(`DATE(v.fecha_hora) = ${HOY}`);
       break;
     case 'yesterday':
-      whereClauses.push(`DATE(v.fecha_hora) = CURRENT_DATE - INTERVAL '1 day'`);
+      whereClauses.push(`DATE(v.fecha_hora) = ${HOY} - INTERVAL '1 day'`);
       break;
     case 'week': {
-      whereClauses.push(`DATE(v.fecha_hora) >= DATE_TRUNC('week', CURRENT_DATE)`);
-      whereClauses.push(`DATE(v.fecha_hora) <= DATE_TRUNC('week', CURRENT_DATE) + INTERVAL '6 days'`);
+      whereClauses.push(`DATE(v.fecha_hora) >= DATE_TRUNC('week', ${HOY})`);
+      whereClauses.push(`DATE(v.fecha_hora) <= DATE_TRUNC('week', ${HOY}) + INTERVAL '6 days'`);
       break;
     }
     case 'month':
-      whereClauses.push(`DATE(v.fecha_hora) >= DATE_TRUNC('month', CURRENT_DATE)`);
-      whereClauses.push(`DATE(v.fecha_hora) <= DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month' - INTERVAL '1 day'`);
+      whereClauses.push(`DATE(v.fecha_hora) >= DATE_TRUNC('month', ${HOY})`);
+      whereClauses.push(`DATE(v.fecha_hora) <= DATE_TRUNC('month', ${HOY}) + INTERVAL '1 month' - INTERVAL '1 day'`);
       break;
     case 'specific':
       if (specificDate) {
-        const date = new Date(specificDate);
-        const dateStr = date.toISOString().split('T')[0];
+        const dateStr = diaBolivia(specificDate);
         whereClauses.push(`DATE(v.fecha_hora) = $${paramCount}`);
         params.push(dateStr);
         paramCount++;
@@ -37,18 +49,16 @@ const buildDateFilters = (filtros) => {
       break;
     case 'range':
       if (startDate && endDate) {
-        const start = new Date(startDate);
-        const end = new Date(endDate);
-        const startStr = start.toISOString().split('T')[0];
-        const endStr = end.toISOString().split('T')[0];
+        const startStr = diaBolivia(startDate);
+        const endStr = diaBolivia(endDate);
         whereClauses.push(`DATE(v.fecha_hora) BETWEEN $${paramCount} AND $${paramCount + 1}`);
         params.push(startStr, endStr);
         paramCount += 2;
       }
       break;
     default:
-      whereClauses.push(`DATE(v.fecha_hora) >= DATE_TRUNC('month', CURRENT_DATE)`);
-      whereClauses.push(`DATE(v.fecha_hora) <= DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month' - INTERVAL '1 day'`);
+      whereClauses.push(`DATE(v.fecha_hora) >= DATE_TRUNC('month', ${HOY})`);
+      whereClauses.push(`DATE(v.fecha_hora) <= DATE_TRUNC('month', ${HOY}) + INTERVAL '1 month' - INTERVAL '1 day'`);
   }
 
   return { whereClauses, params, paramCount };
@@ -65,23 +75,22 @@ const buildStockDateFilters = (filtros) => {
 
   switch (filterType) {
     case 'today':
-      whereClauses.push(`DATE(ms.fecha_movimiento) = CURRENT_DATE`);
+      whereClauses.push(`DATE(ms.fecha_movimiento) = ${HOY}`);
       break;
     case 'yesterday':
-      whereClauses.push(`DATE(ms.fecha_movimiento) = CURRENT_DATE - INTERVAL '1 day'`);
+      whereClauses.push(`DATE(ms.fecha_movimiento) = ${HOY} - INTERVAL '1 day'`);
       break;
     case 'week':
-      whereClauses.push(`DATE(ms.fecha_movimiento) >= DATE_TRUNC('week', CURRENT_DATE)`);
-      whereClauses.push(`DATE(ms.fecha_movimiento) <= DATE_TRUNC('week', CURRENT_DATE) + INTERVAL '6 days'`);
+      whereClauses.push(`DATE(ms.fecha_movimiento) >= DATE_TRUNC('week', ${HOY})`);
+      whereClauses.push(`DATE(ms.fecha_movimiento) <= DATE_TRUNC('week', ${HOY}) + INTERVAL '6 days'`);
       break;
     case 'month':
-      whereClauses.push(`DATE(ms.fecha_movimiento) >= DATE_TRUNC('month', CURRENT_DATE)`);
-      whereClauses.push(`DATE(ms.fecha_movimiento) <= DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month' - INTERVAL '1 day'`);
+      whereClauses.push(`DATE(ms.fecha_movimiento) >= DATE_TRUNC('month', ${HOY})`);
+      whereClauses.push(`DATE(ms.fecha_movimiento) <= DATE_TRUNC('month', ${HOY}) + INTERVAL '1 month' - INTERVAL '1 day'`);
       break;
     case 'specific':
       if (specificDate) {
-        const date = new Date(specificDate);
-        const dateStr = date.toISOString().split('T')[0];
+        const dateStr = diaBolivia(specificDate);
         whereClauses.push(`DATE(ms.fecha_movimiento) = $${paramCount}`);
         params.push(dateStr);
         paramCount++;
@@ -89,18 +98,16 @@ const buildStockDateFilters = (filtros) => {
       break;
     case 'range':
       if (startDate && endDate) {
-        const start = new Date(startDate);
-        const end = new Date(endDate);
-        const startStr = start.toISOString().split('T')[0];
-        const endStr = end.toISOString().split('T')[0];
+        const startStr = diaBolivia(startDate);
+        const endStr = diaBolivia(endDate);
         whereClauses.push(`DATE(ms.fecha_movimiento) BETWEEN $${paramCount} AND $${paramCount + 1}`);
         params.push(startStr, endStr);
         paramCount += 2;
       }
       break;
     default:
-      whereClauses.push(`DATE(ms.fecha_movimiento) >= DATE_TRUNC('month', CURRENT_DATE)`);
-      whereClauses.push(`DATE(ms.fecha_movimiento) <= DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month' - INTERVAL '1 day'`);
+      whereClauses.push(`DATE(ms.fecha_movimiento) >= DATE_TRUNC('month', ${HOY})`);
+      whereClauses.push(`DATE(ms.fecha_movimiento) <= DATE_TRUNC('month', ${HOY}) + INTERVAL '1 month' - INTERVAL '1 day'`);
   }
 
   return { whereClauses, params, paramCount };
@@ -215,8 +222,8 @@ const getVentasPorMes = async (filtros) => {
       INNER JOIN pedido pe ON v.id_pedido = pe.id_pedido
       INNER JOIN tienda t ON pe.id_tienda = t.id_tienda
       INNER JOIN negocio n ON t.id_negocio = n.id_negocio
-      WHERE v.fecha_hora >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months'
-        AND v.fecha_hora <= CURRENT_DATE
+      WHERE v.fecha_hora >= DATE_TRUNC('month', ${HOY}) - INTERVAL '5 months'
+        AND v.fecha_hora < ${HOY} + 1
     `;
 
     const params = [];

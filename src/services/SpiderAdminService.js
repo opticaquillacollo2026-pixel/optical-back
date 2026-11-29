@@ -132,7 +132,7 @@ const getIngresosMensuales = async () => {
         TO_CHAR(fecha_pago, 'Mon') as mes,
         COALESCE(SUM(monto), 0) as total
       FROM pago_tienda
-      WHERE fecha_pago >= DATE_TRUNC('year', CURRENT_DATE)
+      WHERE fecha_pago >= DATE_TRUNC('year', (NOW() AT TIME ZONE 'America/La_Paz')::date)
         AND estado = 'completado'
       GROUP BY DATE_TRUNC('month', fecha_pago), TO_CHAR(fecha_pago, 'Mon')
       ORDER BY DATE_TRUNC('month', fecha_pago)
