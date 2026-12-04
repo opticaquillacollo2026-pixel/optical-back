@@ -69,23 +69,30 @@ const getOrganicos = async (userId, userRole, negocioId = null) => {
 
     console.log("Orgánicos encontrados:", organicosResult.rows.length);
 
-    const organicos = [];
-    for (const org of organicosResult.rows) {
-      const rangosQuery = `
-        SELECT 
+    // Rangos de todos los orgánicos en una sola consulta (antes era una por orgánico).
+    const ids = organicosResult.rows.map((o) => o.id_organico);
+    const rangosResult = ids.length
+      ? await query(
+          `
+        SELECT
+          id_organico,
           id_rango_organico as id,
           precio_compra as "precioCompra",
           precio_venta as "precioVenta",
           inicio as "esferaInicio",
           fin as "esferaFin"
         FROM rango_organico
-        WHERE id_organico = $1
-        ORDER BY inicio ASC
-      `;
+        WHERE id_organico = ANY($1::integer[])
+        ORDER BY id_organico, inicio ASC, id_rango_organico
+      `,
+          [ids]
+        )
+      : { rows: [] };
 
-      const rangosResult = await query(rangosQuery, [org.id_organico]);
-
-      const rangos = rangosResult.rows.map(r => ({
+    const rangosDe = new Map();
+    for (const r of rangosResult.rows) {
+      if (!rangosDe.has(r.id_organico)) rangosDe.set(r.id_organico, []);
+      rangosDe.get(r.id_organico).push({
         id: String(r.id),
         esferaInicio: parseFloat(r.esferaInicio),
         esferaFin: parseFloat(r.esferaFin),
@@ -93,16 +100,16 @@ const getOrganicos = async (userId, userRole, negocioId = null) => {
         cilindroFin: -parseFloat(r.esferaFin),
         precioCompra: parseFloat(r.precioCompra),
         precioVenta: parseFloat(r.precioVenta)
-      }));
-
-      organicos.push({
-        id: String(org.id_organico),
-        nombre: org.nombre,
-        tipo: org.tipo,
-        estado: org.estado,
-        rangos: rangos
       });
     }
+
+    const organicos = organicosResult.rows.map((org) => ({
+      id: String(org.id_organico),
+      nombre: org.nombre,
+      tipo: org.tipo,
+      estado: org.estado,
+      rangos: rangosDe.get(org.id_organico) || []
+    }));
 
     console.log("Total de orgánicos retornados:", organicos.length);
     return organicos;
