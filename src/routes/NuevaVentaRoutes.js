@@ -14,6 +14,9 @@ router.use(authenticate);
 // RUTAS DE BÚSQUEDA
 // ============================================
 
+// Qué hay registrado para vender (guía de primeros pasos)
+router.get("/catalogo", nuevaVentaController.getCatalogoVenta);
+
 // Buscar orgánicos
 router.get("/organicos/search", nuevaVentaController.searchOrganicos);
 

@@ -1,5 +1,6 @@
 // src/services/clientesService.js
 const { query, withTransaction } = require("../../db");
+const { buscarParecidos } = require("./clientesSimilares");
 
 // ============================================
 // HELPERS
@@ -160,6 +161,37 @@ const searchClientes = async (term, negocioId) => {
     console.error("Error en searchClientes service:", error);
     throw new Error("Error al buscar clientes");
   }
+};
+
+/** Personas activas del negocio parecidas a los datos de una nueva (ver clientesSimilares.js). */
+const buscarSimilares = async (data, negocioId, excluirId) => {
+  const { rows } = await query(
+    `
+    SELECT p.id_persona AS id, p.nombre, p.apellido AS apellidos, p.celular, p.fecha_nacimiento,
+           p.id_tipo_cliente, p.id_cliente_zona, pn.carnet_persona AS carnet,
+           tc.nombre_tipo_cliente AS tipo_cliente, cz.nombre_zona AS zona_cliente
+    FROM persona p
+    INNER JOIN persona_negocio pn ON p.id_persona = pn.id_persona
+    LEFT JOIN tipo_cliente tc ON p.id_tipo_cliente = tc.id_tipo_cliente
+    LEFT JOIN cliente_zona cz ON p.id_cliente_zona = cz.id_cliente_zona
+    WHERE pn.id_negocio = $1 AND p.estado = 'activo' AND ($2::int IS NULL OR p.id_persona <> $2::int)
+    `,
+    [negocioId, excluirId ?? null]
+  );
+  const personas = rows.map((row) => ({
+    id: row.id.toString(),
+    nombre: row.nombre,
+    apellidos: row.apellidos,
+    carnet: row.carnet || "",
+    celular: row.celular || "",
+    fecha_nacimiento: row.fecha_nacimiento,
+    tipo_cliente: row.tipo_cliente || "",
+    tipo_cliente_id: row.id_tipo_cliente,
+    zona_cliente: row.zona_cliente || "",
+    zona_cliente_id: row.id_cliente_zona,
+    createdAt: null,
+  }));
+  return buscarParecidos(data, personas);
 };
 
 const getClienteById = async (id, negocioId) => {
@@ -770,6 +802,7 @@ const deleteZonaCliente = async (id, negocioId) => {
 module.exports = {
   getClientes,
   searchClientes,
+  buscarSimilares,
   getClienteById,
   createCliente,
   updateCliente,

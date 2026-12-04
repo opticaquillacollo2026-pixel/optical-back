@@ -877,7 +877,28 @@ const getVentasByClient = async (clientId, userInfo) => {
   }
 };
 
+/** Cuántos orgánicos y materiales básicos hay, para guiar antes de la primera venta. */
+const getCatalogoVenta = async (negocioId) => {
+  const { rows } = await query(
+    `
+    SELECT
+      (SELECT COUNT(*) FROM organico o
+        WHERE o.id_negocio = $1 AND o.estado = 'activo'
+          AND EXISTS (SELECT 1 FROM rango_organico ro WHERE ro.id_organico = o.id_organico))::int AS organicos,
+      COUNT(*) FILTER (WHERE tm.nombre_tipo_material = 'Montura')::int AS montura,
+      COUNT(*) FILTER (WHERE tm.nombre_tipo_material = 'Franela')::int AS franela,
+      COUNT(*) FILTER (WHERE tm.nombre_tipo_material = 'Estuche')::int AS estuche
+    FROM material m
+    INNER JOIN tipo_material tm ON m.id_tipo_material = tm.id_tipo_material
+    WHERE m.id_negocio = $1
+    `,
+    [negocioId]
+  );
+  return rows[0];
+};
+
 module.exports = {
+  getCatalogoVenta,
   searchOrganicos,
   getOrganicPrice,
   searchMateriales,

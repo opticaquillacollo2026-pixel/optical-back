@@ -6,6 +6,19 @@ const SocketService = require("../services/SocketService");
 // BUSCAR ORGÁNICOS (CON FILTRO POR GRADO)
 // ============================================
 
+// Qué falta registrar (orgánicos, montura, franela, estuche) para poder vender.
+const getCatalogoVenta = async (req, res) => {
+  try {
+    const negocioId = parseInt(req.query.negocioId);
+    if (isNaN(negocioId)) return res.status(400).json({ success: false, message: "ID de negocio requerido" });
+    const data = await nuevaVentaService.getCatalogoVenta(negocioId);
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Error en getCatalogoVenta controller:", error);
+    res.status(500).json({ success: false, message: "Error al revisar el catálogo" });
+  }
+};
+
 const searchOrganicos = async (req, res) => {
   try {
     if (!req.user) {
@@ -31,7 +44,8 @@ const searchOrganicos = async (req, res) => {
       });
     }
 
-    if (!grado || isNaN(parseFloat(grado))) {
+    // 0 es un grado válido (lente neutro): solo falta si no llega.
+    if (grado === undefined || grado === null || String(grado).trim() === "" || isNaN(parseFloat(grado))) {
       return res.status(400).json({
         success: false,
         message: "Grado requerido para filtrar los orgánicos"
@@ -423,6 +437,7 @@ const getVentasByClient = async (req, res) => {
 };
 
 module.exports = {
+  getCatalogoVenta,
   searchOrganicos,
   getOrganicPrice,
   searchMateriales,

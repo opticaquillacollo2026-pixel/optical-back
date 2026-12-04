@@ -24,6 +24,8 @@ router.delete("/zonas/:id", clientesController.deleteZonaCliente);
 
 // --- Búsqueda ---
 router.get("/search", clientesController.searchClientes);
+// POST para no dejar nombres, carnets ni celulares en la URL (logs).
+router.post("/similares", clientesController.getClientesSimilares);
 
 // ============================================
 // RUTA RAÍZ (LISTA DE CLIENTES) - ¡ESTA FALTABA!

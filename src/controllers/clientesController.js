@@ -38,6 +38,27 @@ const searchClientes = async (req, res) => {
   }
 };
 
+// Antes de crear: personas parecidas por nombre, carnet o celular.
+const getClientesSimilares = async (req, res) => {
+  try {
+    const { negocioId, nombre, apellidos, carnet, celular, excluirId } = req.body || {};
+    const negocioIdNum = parseInt(negocioId);
+    if (isNaN(negocioIdNum)) return res.status(400).json({ success: false, message: "ID de negocio requerido" });
+    const excluir = excluirId ? parseInt(excluirId) : null;
+    if (excluirId && isNaN(excluir)) return res.status(400).json({ success: false, message: "ID de cliente inválido" });
+    const texto = (v) => (typeof v === "string" ? v.slice(0, 100) : "");
+    const similares = await clientesService.buscarSimilares(
+      { nombre: texto(nombre), apellidos: texto(apellidos), carnet: texto(carnet), celular: texto(celular) },
+      negocioIdNum,
+      excluir
+    );
+    res.json({ success: true, data: similares });
+  } catch (error) {
+    console.error("Error en getClientesSimilares controller:", error);
+    res.status(500).json({ success: false, message: "Error al buscar clientes parecidos" });
+  }
+};
+
 const getClienteById = async (req, res) => {
   try {
     const { id } = req.params;
@@ -367,6 +388,7 @@ const deleteZonaCliente = async (req, res) => {
 module.exports = {
   getClientes,
   searchClientes,
+  getClientesSimilares,
   getClienteById,
   createCliente,
   updateCliente,
