@@ -206,12 +206,13 @@ const getVentas = async (filtros, userInfo) => {
       paramIndex++;
     }
 
-    if (selectedMetodoPago && selectedMetodoPago !== 'all') {
-      if (selectedMetodoPago === 'efectivo') {
+    const metodo = String(selectedMetodoPago || '').toLowerCase();
+    if (metodo && metodo !== 'all') {
+      if (metodo === 'efectivo') {
         queryText += ` AND v.monto_efectivo IS NOT NULL AND v.monto_efectivo > 0`;
-      } else if (selectedMetodoPago === 'qr') {
+      } else if (metodo === 'qr') {
         queryText += ` AND v.monto_qr IS NOT NULL AND v.monto_qr > 0`;
-      } else if (selectedMetodoPago === 'mixto') {
+      } else if (metodo === 'mixto') {
         queryText += ` AND v.monto_efectivo IS NOT NULL AND v.monto_efectivo > 0 AND v.monto_qr IS NOT NULL AND v.monto_qr > 0`;
       }
     }
@@ -240,18 +241,13 @@ const getVentas = async (filtros, userInfo) => {
 
     const ventas = result.rows.map(row => mapVentaToFrontend(row));
 
-    for (let venta of ventas) {
-      const pedidoResult = await query(
-        `SELECT id_pedido FROM venta WHERE id_venta = $1`,
-        [parseInt(venta.id)]
-      );
-      
-      if (pedidoResult.rows.length === 0) continue;
-      const idPedido = pedidoResult.rows[0].id_pedido;
-
-      const lentesResult = await query(
+    // Detalle de todas las ventas en 2 consultas (antes eran 3 por venta).
+    const pedidos = [...new Set(result.rows.map((r) => r.id_pedido))];
+    const [lentesResult, materialesResult] = await Promise.all([
+      query(
         `
-        SELECT 
+        SELECT
+          ep.id_pedido,
           l.id_lente,
           l.tipo_lente,
           o.nombre_organico as organico,
@@ -266,12 +262,40 @@ const getVentas = async (filtros, userInfo) => {
         LEFT JOIN material m ON l.id_montura = m.id_material
         LEFT JOIN material m2 ON l.id_franela = m2.id_material
         LEFT JOIN material m3 ON l.id_estuche = m3.id_material
-        WHERE ep.id_pedido = $1
+        WHERE ep.id_pedido = ANY($1::int[])
         `,
-        [idPedido]
-      );
+        [pedidos]
+      ),
+      query(
+        `
+        SELECT
+          ep.id_pedido,
+          m.nombre_material,
+          edm.cantidad,
+          edm.total as total_material
+        FROM entrega_detalle_material edm
+        INNER JOIN material m ON edm.id_material = m.id_material
+        INNER JOIN entrega_pendiente ep ON edm.id_entrega_pendiente = ep.id_entrega_pendiente
+        WHERE ep.id_pedido = ANY($1::int[])
+        `,
+        [pedidos]
+      ),
+    ]);
 
-      venta.lentes = lentesResult.rows.map(l => ({
+    const porPedido = (rows) => {
+      const mapa = new Map();
+      for (const r of rows) {
+        if (!mapa.has(r.id_pedido)) mapa.set(r.id_pedido, []);
+        mapa.get(r.id_pedido).push(r);
+      }
+      return mapa;
+    };
+    const lentesDe = porPedido(lentesResult.rows);
+    const materialesDe = porPedido(materialesResult.rows);
+
+    ventas.forEach((venta, k) => {
+      const idPedido = result.rows[k].id_pedido;
+      venta.lentes = (lentesDe.get(idPedido) || []).map(l => ({
         id: l.id_lente?.toString(),
         tipo: l.tipo_lente || 'No especificado',
         organico: l.organico || 'Sin orgánico',
@@ -280,27 +304,12 @@ const getVentas = async (filtros, userInfo) => {
         estuche: l.estuche || '',
         total: parseFloat(l.total_lente || 0)
       }));
-
-      const materialesResult = await query(
-        `
-        SELECT 
-          m.nombre_material,
-          edm.cantidad,
-          edm.total as total_material
-        FROM entrega_detalle_material edm
-        INNER JOIN material m ON edm.id_material = m.id_material
-        INNER JOIN entrega_pendiente ep ON edm.id_entrega_pendiente = ep.id_entrega_pendiente
-        WHERE ep.id_pedido = $1
-        `,
-        [idPedido]
-      );
-
-      venta.productosAdicionales = materialesResult.rows.map(m => ({
+      venta.productosAdicionales = (materialesDe.get(idPedido) || []).map(m => ({
         nombre: m.nombre_material,
         cantidad: m.cantidad || 1,
         total: parseFloat(m.total_material || 0)
       }));
-    }
+    });
 
     return ventas;
   } catch (error) {
