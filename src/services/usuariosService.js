@@ -133,20 +133,44 @@ const getUsers = async (tiendaId, negocioId, negocios = null) => {
 
     const result = await query(queryText, params);
 
+    // Tiendas y permisos de todos los usuarios en 2 consultas (antes eran 4 por usuario).
+    const ids = [...new Set(result.rows.map((r) => r.id))];
+    const [tiendasResult, permisosResult] = ids.length
+      ? await Promise.all([
+          query(
+            `SELECT ut.id_usuario, t.id_tienda as id, t.nombre_tienda as nombre
+             FROM usuario_tienda ut
+             INNER JOIN tienda t ON ut.id_tienda = t.id_tienda
+             WHERE ut.id_usuario = ANY($1::int[])
+             ORDER BY ut.id_usuario_tienda`,
+            [ids]
+          ),
+          query(
+            `SELECT up.id_usuario, up.tipo, p.nombre
+             FROM usuario_permiso up
+             INNER JOIN permiso p ON up.id_permiso = p.id_permiso
+             WHERE up.id_usuario = ANY($1::int[])
+             ORDER BY up.id_usuario_permiso`,
+            [ids]
+          ),
+        ])
+      : [{ rows: [] }, { rows: [] }];
+
+    const tiendasDe = new Map();
+    for (const t of tiendasResult.rows) {
+      if (!tiendasDe.has(t.id_usuario)) tiendasDe.set(t.id_usuario, []);
+      tiendasDe.get(t.id_usuario).push({ id: t.id, nombre: t.nombre });
+    }
+    const permisosDe = new Map();
+    for (const x of permisosResult.rows) {
+      if (!permisosDe.has(x.id_usuario)) permisosDe.set(x.id_usuario, { granted: [], revoked: [] });
+      permisosDe.get(x.id_usuario)[x.tipo === 'concedido' ? 'granted' : 'revoked'].push(x.nombre);
+    }
+
     const users = [];
     for (const row of result.rows) {
-      // Obtener tiendas del usuario
-      const tiendasResult = await query(
-        `SELECT t.id_tienda as id, t.nombre_tienda as nombre
-         FROM usuario_tienda ut
-         INNER JOIN tienda t ON ut.id_tienda = t.id_tienda
-         WHERE ut.id_usuario = $1`,
-        [row.id]
-      );
-      const tiendas = tiendasResult.rows;
-
-      // Obtener permisos del usuario
-      const permissions = await getPermissionsForUser(row.id, row.id_rol);
+      const tiendas = tiendasDe.get(row.id) || [];
+      const permissions = permisosDe.get(row.id) || { granted: [], revoked: [] };
 
       // Mapear estado
       const statusMap = {

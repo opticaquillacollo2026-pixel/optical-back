@@ -317,8 +317,6 @@ const getEntregas = async (soloPendientes, userInfo, dateFilter = null) => {
 
     queryText += ` ORDER BY p.fecha_pedido DESC`;
 
-    console.log("📝 Query getEntregas:", queryText);
-    console.log("📦 Params:", params);
 
     const result = await query(queryText, params);
 

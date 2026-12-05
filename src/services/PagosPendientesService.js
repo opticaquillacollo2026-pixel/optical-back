@@ -315,8 +315,6 @@ const getEntregasConSaldo = async (userInfo, dateFilter = null) => {
 
     queryText += ` ORDER BY p.fecha_pedido DESC`;
 
-    console.log("📝 Query getEntregasConSaldo:", queryText);
-    console.log("📦 Params:", params);
 
     const result = await query(queryText, params);
 
@@ -414,8 +412,6 @@ const getEntregas = async (userInfo, dateFilter = null) => {
 
     queryText += ` ORDER BY p.fecha_pedido DESC`;
 
-    console.log("📝 Query getEntregas:", queryText);
-    console.log("📦 Params:", params);
 
     const result = await query(queryText, params);
 

@@ -22,15 +22,22 @@ pool.on("error", (error) => {
 // Transacción activa de la petición actual. `query` la usa automáticamente.
 const transaccion = new AsyncLocalStorage();
 
+const LENTA_MS = Number(process.env.DB_LOG_LENTA_MS) || 500;
+const resumir = (text) => String(text).replace(/\s+/g, " ").trim().slice(0, 300);
+
 const query = async (text, params) => {
   try {
     const start = Date.now();
     const res = await (transaccion.getStore()?.client || pool).query(text, params);
     const duration = Date.now() - start;
-    console.log("Query ejecutada", { text, duration, rows: res.rowCount });
+    // Solo las lentas (o todas con DB_LOG=todo): registrar cada consulta frena y llena los logs.
+    if (duration >= LENTA_MS || process.env.DB_LOG === "todo") {
+      console.log(duration >= LENTA_MS ? "Consulta lenta" : "Query ejecutada", { text: resumir(text), duration, rows: res.rowCount });
+    }
     return res;
   } catch (error) {
-    console.error("Error en query:", { text, error });
+    // Sin parámetros: pueden llevar datos de clientes.
+    console.error("Error en query:", { text: resumir(text), error: error.message, code: error.code });
     throw error;
   }
 };

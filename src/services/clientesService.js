@@ -559,14 +559,14 @@ const getClientePedidos = async (clientId, negocioId) => {
       [clientId, negocioId]
     );
 
-    const pedidos = [];
-
-    for (const row of pedidosResult.rows) {
-      const idPedido = row.id_pedido;
-
-      const lentesResult = await query(
-        `
-        SELECT 
+    // Detalle de todos los pedidos en 2 consultas (antes eran 2 por pedido).
+    const ids = pedidosResult.rows.map((r) => r.id_pedido);
+    const [lentesResult, productosResult] = ids.length
+      ? await Promise.all([
+          query(
+            `
+        SELECT
+          ep.id_pedido,
           edl.id_entrega_detalle_lente,
           edl.id_lente,
           l.tipo_lente,
@@ -582,14 +582,15 @@ const getClientePedidos = async (clientId, negocioId) => {
         LEFT JOIN material m_montura ON l.id_montura = m_montura.id_material
         LEFT JOIN material m_franela ON l.id_franela = m_franela.id_material
         LEFT JOIN material m_estuche ON l.id_estuche = m_estuche.id_material
-        WHERE ep.id_pedido = $1
+        WHERE ep.id_pedido = ANY($1::int[])
+        ORDER BY edl.id_entrega_detalle_lente
         `,
-        [idPedido]
-      );
-
-      const productosResult = await query(
-        `
-        SELECT 
+            [ids]
+          ),
+          query(
+            `
+        SELECT
+          ep.id_pedido,
           edm.id_entrega_detalle_material,
           edm.id_material,
           edm.cantidad,
@@ -598,12 +599,28 @@ const getClientePedidos = async (clientId, negocioId) => {
         FROM entrega_pendiente ep
         INNER JOIN entrega_detalle_material edm ON ep.id_entrega_pendiente = edm.id_entrega_pendiente
         INNER JOIN material m ON edm.id_material = m.id_material
-        WHERE ep.id_pedido = $1
+        WHERE ep.id_pedido = ANY($1::int[])
+        ORDER BY edm.id_entrega_detalle_material
         `,
-        [idPedido]
-      );
+            [ids]
+          ),
+        ])
+      : [{ rows: [] }, { rows: [] }];
 
-      pedidos.push({
+    const agrupar = (rows) => {
+      const m = new Map();
+      for (const r of rows) {
+        if (!m.has(r.id_pedido)) m.set(r.id_pedido, []);
+        m.get(r.id_pedido).push(r);
+      }
+      return m;
+    };
+    const lentesDe = agrupar(lentesResult.rows);
+    const productosDe = agrupar(productosResult.rows);
+
+    const pedidos = pedidosResult.rows.map((row) => {
+      const idPedido = row.id_pedido;
+      return {
         id: idPedido.toString(),
         codigo: row.codigo_pedido,
         fecha: row.fecha_pedido,
@@ -615,7 +632,7 @@ const getClientePedidos = async (clientId, negocioId) => {
         montoPagado: parseFloat(row.monto_pagado || 0),
         tiendaId: row.id_tienda?.toString() || "",
         tiendaNombre: row.nombre_tienda || "",
-        lentes: lentesResult.rows.map((l) => ({
+        lentes: (lentesDe.get(idPedido) || []).map((l) => ({
           id: l.id_entrega_detalle_lente.toString(),
           tipo: l.tipo_lente || "Lejos",
           materialNombre: l.material_nombre || "",
@@ -624,14 +641,14 @@ const getClientePedidos = async (clientId, negocioId) => {
           estucheNombre: l.estuche_nombre || "",
           total: parseFloat(l.total || 0),
         })),
-        productos: productosResult.rows.map((p) => ({
+        productos: (productosDe.get(idPedido) || []).map((p) => ({
           id: p.id_entrega_detalle_material.toString(),
           nombre: p.nombre || "",
           cantidad: parseInt(p.cantidad || 1),
           total: parseFloat(p.total || 0),
         })),
-      });
-    }
+      };
+    });
 
     return pedidos;
   } catch (error) {

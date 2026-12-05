@@ -230,8 +230,6 @@ const getVentas = async (filtros, userInfo) => {
 
     queryText += ` ORDER BY v.fecha_hora ${sortDirection === 'desc' ? 'DESC' : 'ASC'}`;
 
-    console.log("📝 Query ejecutada:", queryText);
-    console.log("📝 Params:", params);
 
     const result = await query(queryText, params);
 

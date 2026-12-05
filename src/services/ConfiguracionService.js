@@ -387,7 +387,7 @@ const crearSolicitud = async ({
       negocioId || null
     ];
 
-    console.log("📝 Creando solicitud con params:", { adminId, adminName, tiendaNombre, ubicacion, telefono, tipo, cantidadUsuarios, tiendaId, negocioId });
+    // Sin registrar los datos de la solicitud (teléfono, nombres).
 
     const result = await query(queryStr, params);
 
