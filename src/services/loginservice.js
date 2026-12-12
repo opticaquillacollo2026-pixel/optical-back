@@ -1,6 +1,6 @@
 // src/services/loginservice.js
 const { query } = require("../../db");
-const bcrypt = require("bcrypt");
+const bcrypt = require("../utils/clave");
 const jwt = require("jsonwebtoken");
 
 const authenticateUser = async (username, password) => {

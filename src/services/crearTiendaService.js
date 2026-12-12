@@ -1,6 +1,6 @@
 // src/services/crearTiendaService.js
 const { query, withTransaction } = require("../../db");
-const bcrypt = require("bcrypt");
+const bcrypt = require("../utils/clave");
 
 const crearTienda = (tiendaData, responsableData) => withTransaction(async () => {
   console.log("=== Crear Tienda Service ===");

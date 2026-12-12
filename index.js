@@ -20,6 +20,8 @@ const allowedOrigins = [
   "http://localhost:8080",
   "https://optisystem.spiderlabsystems.com",  
   "https://optical-back.onrender.com",    
+  // App de escritorio: su propio origen local (CORS_ORIGINS="http://127.0.0.1:47331").
+  ...String(process.env.CORS_ORIGINS || "").split(",").map((o) => o.trim()).filter(Boolean),
 ];
 
 const corsOptions = {
@@ -100,6 +102,15 @@ app.use((err, req, res, next) => {
   });
 });
 
+// App de escritorio: el mismo servidor entrega la web (STATIC_DIR) y la API.
+if (process.env.STATIC_DIR) {
+  const path = require("path");
+  const carpeta = path.resolve(process.env.STATIC_DIR);
+  app.use(express.static(carpeta, { index: false, maxAge: "1h" }));
+  // Rutas de la web (F5 en /ventas, etc.): siempre index.html; /api sigue con su 404.
+  app.get(/^(?!\/api\/).*/, (req, res) => res.sendFile(path.join(carpeta, "index.html")));
+}
+
 app.use("*", (req, res) => {
   res.status(404).json({
     success: false,
@@ -110,7 +121,8 @@ const startServer = async () => {
   try {
     await connectDB();
     const PORT = process.env.PORT || 5000;
-    server.listen(PORT, () => { // <-- USAR server.listen en lugar de app.listen
+    // HOST: la app de escritorio escucha solo en 127.0.0.1 (no se ve desde la red).
+    server.listen(PORT, process.env.HOST || undefined, () => {
       console.log(`Servidor corriendo en el puerto ${PORT}`);
     });
   } catch (error) {
