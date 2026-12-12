@@ -676,6 +676,9 @@ const getTiposCliente = async (negocioId) => {
 };
 
 const createTipoCliente = async (nombre, negocioId) => {
+  if (/^CLIENTES?$/i.test(String(nombre || "").trim())) {
+    throw new Error("CLIENTE ya es el tipo por defecto: deje el tipo vacío");
+  }
   try {
     const result = await query(
       `INSERT INTO tipo_cliente (nombre_tipo_cliente, id_negocio)
@@ -693,6 +696,9 @@ const createTipoCliente = async (nombre, negocioId) => {
 };
 
 const updateTipoCliente = async (id, nombre, negocioId) => {
+  if (/^CLIENTES?$/i.test(String(nombre || "").trim())) {
+    throw new Error("CLIENTE ya es el tipo por defecto: deje el tipo vacío");
+  }
   try {
     const result = await query(
       `UPDATE tipo_cliente SET nombre_tipo_cliente = $1
