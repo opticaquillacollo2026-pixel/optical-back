@@ -388,8 +388,10 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
     productos,
     observacion,
   } = ventaData;
-  // Intermedio: solo si se pidió y hay ADD (sin cerca no hay intermedio).
-  const intermedio = !!ventaData.intermedio && !!medidas && parseFloat(medidas.add) > 0;
+  // Se imprime con intermedio si hay un lente Intermedio o Multifocal (o si se pidió) y hay ADD.
+  const conIntermedio = !!ventaData.intermedio ||
+    (ventaData.lentes || []).some((l) => l.tipo === "Intermedio" || l.tipo === "Multifocal");
+  const intermedio = conIntermedio && !!medidas && parseFloat(medidas.add) > 0;
 
   const total = Number(ventaData.total);
   const montoPagado = Number(ventaData.montoPagado || 0);
