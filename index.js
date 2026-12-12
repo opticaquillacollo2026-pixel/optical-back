@@ -48,6 +48,13 @@ app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ limit: "10mb", extended: true }));
 
 const loginRoutes = require("./src/routes/loginroutes");
+// La sesión se guarda unos segundos en memoria: al cambiar usuarios, tiendas o permisos se olvida.
+const { olvidarSesion } = require("./src/middleware/loginmiddleware");
+app.use(["/api/usuariosRoutes", "/api/formulario-usuario", "/api/spider-admin", "/api/configuracion"], (req, res, next) => {
+  if (req.method !== "GET") res.on("finish", () => olvidarSesion());
+  next();
+});
+
 app.use("/api/login", loginRoutes);
 const crearTiendaRoutes = require("./src/routes/crearTiendaroutes");
 app.use("/api/crearTienda", crearTiendaRoutes);

@@ -3,6 +3,25 @@ const jwt = require("jsonwebtoken");
 const db = require("../../db");
 const { verificarAmbito } = require("./tenantmiddleware");
 
+// Usuario y tiendas de cada sesión, guardados unos segundos: cada petición
+// consultaba la base dos veces solo para autenticar (≈55 ms por consulta).
+const CACHE_MS = 15000;
+const sesiones = new Map();
+const datosDeSesion = async (userId, userQuery, storesQuery) => {
+  const guardado = sesiones.get(userId);
+  if (guardado && Date.now() - guardado.en < CACHE_MS) return guardado;
+  const [userResult, storesResult] = await Promise.all([
+    db.query(userQuery, [userId]),
+    db.query(storesQuery, [userId]),
+  ]);
+  const datos = { en: Date.now(), userResult, storesResult };
+  if (userResult.rows.length > 0) sesiones.set(userId, datos);
+  if (sesiones.size > 500) sesiones.delete(sesiones.keys().next().value);
+  return datos;
+};
+/** Olvida lo guardado de un usuario (por ejemplo, al desactivarlo o cambiar sus tiendas). */
+const olvidarSesion = (userId) => (userId === undefined ? sesiones.clear() : sesiones.delete(Number(userId)));
+
 const authenticate = async (req, res, next) => {
   try {
     // 1. Obtener el token del header Authorization
@@ -39,7 +58,7 @@ const authenticate = async (req, res, next) => {
 
     // 5. Obtener el ID del usuario (puede estar en diferentes campos)
     const userId = decoded.id_usuario || decoded.userId || decoded.id;
-    
+
     if (!userId) {
       console.log("Token inválido: no tiene id_usuario");
       return res.status(401).json({
@@ -50,7 +69,7 @@ const authenticate = async (req, res, next) => {
 
     // 6. Buscar el usuario en la base de datos
     const userQuery = `
-      SELECT 
+      SELECT
         u.id_usuario,
         u.id_persona,
         u.usuario,
@@ -65,23 +84,9 @@ const authenticate = async (req, res, next) => {
       INNER JOIN rol r ON u.id_rol = r.id_rol
       WHERE u.id_usuario = $1 AND u.estado = 'activo'
     `;
-    
-    const userResult = await db.query(userQuery, [userId]);
-    
-    console.log("Usuario encontrado:", userResult.rows.length > 0 ? userResult.rows[0].usuario : "No encontrado");
-    
-    if (userResult.rows.length === 0) {
-      return res.status(401).json({
-        success: false,
-        message: "User not found or inactive",
-      });
-    }
 
-    const user = userResult.rows[0];
-
-    // 7. Obtener las tiendas del usuario
     const storesQuery = `
-      SELECT 
+      SELECT
         t.id_tienda,
         t.nombre_tienda,
         t.id_negocio,
@@ -93,18 +98,27 @@ const authenticate = async (req, res, next) => {
       WHERE ut.id_usuario = $1
       AND t.estado = 'activo'
     `;
-    
-    const storesResult = await db.query(storesQuery, [userId]);
-    
+    const { userResult, storesResult } = await datosDeSesion(Number(userId), userQuery, storesQuery);
+
+    if (userResult.rows.length === 0) {
+      return res.status(401).json({
+        success: false,
+        message: "User not found or inactive",
+      });
+    }
+
+    const user = userResult.rows[0];
+
+
     // 8. Obtener el negocioId y tiendaId del token o de la primera tienda
     let negocioId = decoded.negocioId || decoded.id_negocio || null;
     let tiendaId = decoded.tiendaId || decoded.id_tienda || null;
-    
+
     // Si no hay negocioId en el token, usar el de la primera tienda
     if (!negocioId && storesResult.rows.length > 0) {
       negocioId = storesResult.rows[0].id_negocio;
     }
-    
+
     // Si no hay tiendaId en el token, usar la primera tienda
     if (!tiendaId && storesResult.rows.length > 0) {
       tiendaId = storesResult.rows[0].id_tienda;
@@ -129,11 +143,6 @@ const authenticate = async (req, res, next) => {
       tiendaSeleccionada: tiendaId ? tiendaId.toString() : 'todas',
     };
 
-    console.log("=== [Middleware] Usuario autenticado ===");
-    console.log("usuario:", req.user.usuario);
-    console.log("negocioId:", req.user.negocioId);
-    console.log("tiendaId:", req.user.tiendaId);
-    console.log("rol:", req.user.rol_nombre);
 
     // 10. No permitir negocioId / tiendaId de otro negocio
     await verificarAmbito(req);
@@ -190,6 +199,7 @@ const authorize = (requiredRoles) => {
 };
 
 module.exports = {
+  olvidarSesion,
   authenticate,
   authorize,
 };

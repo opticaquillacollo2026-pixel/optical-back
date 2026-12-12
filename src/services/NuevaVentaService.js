@@ -692,38 +692,16 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
 
       const saldoPendiente = parseFloat(total) - parseFloat(montoPagado);
 
-      const pagoPendienteResult = await query(
-        `SELECT id_pago_pendiente FROM pago_pendiente WHERE id_pedido = $1`,
-        [idPedido]
+      // Un solo viaje: crea o actualiza el pago pendiente del pedido.
+      await query(
+        `INSERT INTO pago_pendiente (id_pedido, total, monto_pagado, saldo_pendiente, estado_pago)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (id_pedido) DO UPDATE
+           SET monto_pagado = EXCLUDED.monto_pagado,
+               saldo_pendiente = EXCLUDED.saldo_pendiente,
+               estado_pago = EXCLUDED.estado_pago`,
+        [idPedido, parseFloat(total), parseFloat(montoPagado), saldoPendiente, estadoPago]
       );
-
-      if (pagoPendienteResult.rows.length > 0) {
-        await query(
-          `
-          UPDATE pago_pendiente 
-          SET monto_pagado = $1,
-              saldo_pendiente = $2,
-              estado_pago = $3
-          WHERE id_pedido = $4
-          `,
-          [parseFloat(montoPagado), saldoPendiente, estadoPago, idPedido]
-        );
-        console.log("✅ Pago pendiente ACTUALIZADO para pedido:", idPedido);
-      } else {
-        await query(
-          `
-          INSERT INTO pago_pendiente (
-            id_pedido,
-            total,
-            monto_pagado,
-            saldo_pendiente,
-            estado_pago
-          ) VALUES ($1, $2, $3, $4, $5)
-          `,
-          [idPedido, parseFloat(total), parseFloat(montoPagado), saldoPendiente, estadoPago]
-        );
-        console.log("✅ Pago pendiente CREADO para pedido:", idPedido);
-      }
 
       if (montoEfectivo > 0) {
         await registrarMovimientoCaja(tiendaId, userId, montoEfectivo, idVenta);

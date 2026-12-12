@@ -32,25 +32,27 @@ const validarPago = (pago) => {
 
 /** Suma efectivo a la caja de la tienda. Debe llamarse dentro de una transacción. */
 const ingresarEfectivo = async (tiendaId, userId, efectivo, idVenta, descripcion) => {
+  // Suma a la caja abierta y registra el movimiento en un solo viaje a la base.
   const { rows } = await query(
-    "SELECT id_caja, total, estado FROM caja WHERE id_tienda = $1 FOR UPDATE",
-    [tiendaId]
-  );
-  if (rows.length === 0) throw new Error("No se encontró caja para la tienda");
-  if (rows[0].estado !== "abierta") {
-    throw new Error("La caja de la tienda está cerrada. No se pueden registrar pagos en efectivo.");
-  }
-
-  const anterior = centavos(rows[0].total || 0);
-  const nuevo = anterior + efectivo;
-  await query("UPDATE caja SET total = $1 WHERE id_caja = $2", [nuevo / 100, rows[0].id_caja]);
-  await query(
-    `INSERT INTO transaccion_caja (
+    `WITH c AS (
+       UPDATE caja SET total = ROUND(total + $2::numeric / 100, 2)
+        WHERE id_tienda = $1 AND estado = 'abierta'
+        RETURNING id_caja, total
+     )
+     INSERT INTO transaccion_caja (
        id_caja, id_usuario, monto_nuevo, monto_anterior, monto,
        tipo_movimiento, descripcion, id_venta
-     ) VALUES ($1, $2, $3, $4, $5, 'ingreso', $6, $7)`,
-    [rows[0].id_caja, userId, nuevo / 100, anterior / 100, efectivo / 100, descripcion, idVenta]
+     )
+     SELECT c.id_caja, $3, c.total, ROUND(c.total - $2::numeric / 100, 2), $2::numeric / 100, 'ingreso', $4, $5
+       FROM c
+     RETURNING id_caja`,
+    [tiendaId, efectivo, userId, descripcion, idVenta]
   );
+  if (rows.length > 0) return;
+  // No se registró: ¿no hay caja o está cerrada?
+  const caja = await query("SELECT estado FROM caja WHERE id_tienda = $1", [tiendaId]);
+  if (caja.rows.length === 0) throw new Error("No se encontró caja para la tienda");
+  throw new Error("La caja de la tienda está cerrada. No se pueden registrar pagos en efectivo.");
 };
 
 /** Bloquea la entrega y su pedido para que dos operaciones no se pisen. */
