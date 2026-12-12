@@ -143,7 +143,7 @@ const searchMateriales = async (tipo, term, userInfo) => {
       params.push(`%${term.trim()}%`);
     }
 
-    queryText += ` ORDER BY m.nombre_material LIMIT 20`;
+    queryText += ` ORDER BY m.nombre_material LIMIT 100`;
 
     const result = await query(queryText, params);
 
@@ -200,7 +200,7 @@ const searchProductos = async (term, userInfo) => {
       params.push(`%${term.trim()}%`);
     }
 
-    queryText += ` ORDER BY m.nombre_material LIMIT 20`;
+    queryText += ` ORDER BY m.nombre_material LIMIT 100`;
 
     const result = await query(queryText, params);
 
