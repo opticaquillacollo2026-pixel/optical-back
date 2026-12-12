@@ -405,6 +405,11 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
       throw new Error("La suma de QR y Efectivo no coincide con el monto pagado");
     }
   }
+  // Venta directa (sin lentes): se paga completa y se entrega en el momento.
+  const soloVentaDirecta = !(lentes && lentes.length > 0);
+  if (soloVentaDirecta && centavos(montoPagado) !== centavos(total)) {
+    throw new Error("La venta directa se paga completa");
+  }
   for (const producto of productos || []) {
     const cantidad = Number(producto.cantidad ?? 1);
     if (!Number.isInteger(cantidad) || cantidad <= 0) throw new Error("Cantidad de producto inválida");
@@ -511,11 +516,12 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
       INSERT INTO entrega_pendiente (
         id_pedido,
         estado_entrega,
+        fecha_entrega,
         id_usuario
-      ) VALUES ($1, 'Pendiente', $2)
+      ) VALUES ($1, $3, TIMEZONE('America/La_Paz', NOW()), $2)
       RETURNING id_entrega_pendiente
       `,
-      [idPedido, parseInt(userId)]
+      [idPedido, parseInt(userId), soloVentaDirecta ? "Entregado" : "Pendiente"]
     );
 
     const idEntrega = entregaResult.rows[0].id_entrega_pendiente;
