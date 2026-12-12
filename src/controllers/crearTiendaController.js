@@ -15,10 +15,10 @@ const crearTienda = async (req, res) => {
       });
     }
 
-    if (!tienda.nombre || !tienda.ubicacion || !tienda.telefono) {
+    if (!tienda.nombre || !tienda.ubicacion) {
       return res.status(400).json({
         success: false,
-        message: "Nombre, ubicación y teléfono de la tienda son requeridos"
+        message: "Nombre y ubicación de la tienda son requeridos"
       });
     }
 
@@ -27,6 +27,15 @@ const crearTienda = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Todos los datos del responsable son requeridos"
+      });
+    }
+
+    // Contraseña segura: 8 caracteres o más, con letras y números.
+    const clave = String(responsable.contraseña);
+    if (clave.length < 8 || !/[A-Za-zÁÉÍÓÚáéíóúÑñ]/.test(clave) || !/\d/.test(clave)) {
+      return res.status(400).json({
+        success: false,
+        message: "La contraseña debe tener al menos 8 caracteres, con letras y números"
       });
     }
 

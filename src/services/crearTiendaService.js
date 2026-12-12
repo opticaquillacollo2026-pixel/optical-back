@@ -39,7 +39,8 @@ const crearTienda = (tiendaData, responsableData) => withTransaction(async () =>
       [
         responsableData.nombres.trim(),
         responsableData.apellidos.trim(),
-        responsableData.telefono.trim()
+        // Formato estándar "+591 71220699" (con el código de país elegido)
+        `${responsableData.countryCode || "+591"} ${responsableData.telefono.trim()}`
       ]
     );
     const idPersona = personaResult.rows[0].id_persona;
@@ -83,7 +84,7 @@ const crearTienda = (tiendaData, responsableData) => withTransaction(async () =>
         idNegocio,
         tiendaData.nombre.trim(),
         tiendaData.ubicacion.trim(),
-        tiendaData.telefono.trim(),
+        String(tiendaData.telefono || "").trim() || null,   // opcional
         fechaPago
       ]
     );
@@ -133,7 +134,7 @@ const crearTienda = (tiendaData, responsableData) => withTransaction(async () =>
         id: idTienda,
         nombre: tiendaData.nombre.trim(),
         ubicacion: tiendaData.ubicacion.trim(),
-        telefono: tiendaData.telefono.trim(),
+        telefono: String(tiendaData.telefono || "").trim(),
         fechaPago: fechaPago.toISOString(),
         estado: 'activo',
         precio: 200,
