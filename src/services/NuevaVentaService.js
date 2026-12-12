@@ -371,7 +371,7 @@ const guardarMedidaCliente = async (clientId, medidas) => {
 // REGISTRAR VENTA CON DESCUENTO DE STOCK
 // ============================================
 
-const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
+const registrarVenta = async (ventaData, userInfo) => {
   const { negocioId, userId, username } = userInfo;
   const {
     clientId,
@@ -417,313 +417,38 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
     if (!Number.isInteger(cantidad) || cantidad <= 0) throw new Error("Cantidad de producto inválida");
   }
 
-  // Ventas de una misma tienda en fila: evita códigos repetidos y bloqueos cruzados de stock.
-  await query("SELECT pg_advisory_xact_lock(7001, $1)", [parseInt(tiendaId)]);
-
-  console.log("📝 registrarVenta - tiendaId:", tiendaId, "negocioId:", negocioId);
-  console.log("📝 Cantidad de lentes:", lentes?.length || 0);
-  console.log("📝 Cantidad de productos:", productos?.length || 0);
+  // Efectivo y QR según el método.
+  const montoEfectivo = montoPagado <= 0 ? 0 : metodoPago === "Efectivo" ? montoPagado : metodoPago === "Mixto" ? Number(pagoEfectivo || 0) : 0;
+  const montoQR = montoPagado <= 0 ? 0 : metodoPago === "QR" ? montoPagado : metodoPago === "Mixto" ? Number(pagoQR || 0) : 0;
 
   try {
-    // Consultar el celular oficial de la tienda antes de registrar la venta.
-    // Datos oficiales de la tienda para el ticket (no dependen del navegador).
-    const tiendaContactoResult = await query(
-      `SELECT celular, telefono_fijo FROM tienda WHERE id_tienda = $1 AND id_negocio = $2`,
-      [parseInt(tiendaId), parseInt(negocioId)]
-    );
-    if (tiendaContactoResult.rows.length === 0) throw new Error("La tienda no pertenece a este negocio");
-    const tiendaCelular = tiendaContactoResult.rows[0]?.celular || "";
-    const tiendaTelefonoFijo = tiendaContactoResult.rows[0]?.telefono_fijo || "";
-
-    // 1. Generar código de venta
-    const codigoVenta = await generarCodigoVenta(tiendaId);
-    console.log("📝 Código de venta generado:", codigoVenta);
-
-    // 2. Guardar la medida del cliente (historial 1:N)
-    if (medidas && clientId) {
-      try {
-        await withTransaction(() => guardarMedidaCliente(clientId, medidas));
-      } catch (medidaError) {
-        console.warn("⚠️ No se pudo guardar la medida del cliente:", medidaError.message);
-      }
-    }
-
-    // 3. Crear UN SOLO pedido para TODOS los lentes y productos
-    const estadoPago = montoPagado >= total ? "Completo" : montoPagado > 0 ? "Parcial" : "Pendiente";
-
-    let idPedido = null;
-    let codigoVentaFinal = codigoVenta;
-    let intentos = 0;
-    const MAX_INTENTOS = 5;
-
-    while (intentos < MAX_INTENTOS) {
-      try {
-        const pedidoResult = await withTransaction(() => query(
-          `
-          INSERT INTO pedido (
-            codigo_pedido,
-            id_cliente,
-            id_tienda,
-            sub_total,
-            descuento,
-            total,
-            estado_pago,
-            motivo_descripcion,
-            medidas,
-            intermedio,
-            observacion
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-          RETURNING id_pedido
-          `,
-          [
-            codigoVentaFinal,
-            parseInt(clientId),
-            parseInt(tiendaId),
-            parseFloat(subtotal || 0),
-            parseFloat(descuento || 0),
-            parseFloat(total || 0),
-            estadoPago,
-            motivoDescuento || null,
-            // Medidas con las que se hizo esta venta (para reimprimir igual aunque cambien después).
-            lentes && lentes.length > 0 && medidas ? JSON.stringify(medidas) : null,
-            intermedio,
-            observacion ? String(observacion).trim().slice(0, 200) || null : null,
-          ]
-        ));
-
-        idPedido = pedidoResult.rows[0].id_pedido;
-        break;
-      } catch (err) {
-        if (err.code === "23505") {
-          intentos++;
-          console.warn(
-            `⚠️ Colisión de código de venta "${codigoVentaFinal}". Reintento ${intentos}/${MAX_INTENTOS}...`
-          );
-          codigoVentaFinal = await generarCodigoVenta(tiendaId);
-          continue;
-        }
-        throw err;
-      }
-    }
-
-    if (!idPedido) {
-      throw new Error("No se pudo generar un código de venta único después de varios intentos");
-    }
-
-    console.log("📝 Pedido creado ID:", idPedido, "con código:", codigoVentaFinal);
-
-    // 4. Crear UNA SOLA entrega pendiente para el pedido
-    const entregaResult = await query(
-      `
-      INSERT INTO entrega_pendiente (
-        id_pedido,
-        estado_entrega,
-        fecha_entrega,
-        id_usuario
-      ) VALUES ($1, $3, TIMEZONE('America/La_Paz', NOW()), $2)
-      RETURNING id_entrega_pendiente
-      `,
-      [idPedido, parseInt(userId), soloVentaDirecta ? "Entregado" : "Pendiente"]
-    );
-
-    const idEntrega = entregaResult.rows[0].id_entrega_pendiente;
-    console.log("📝 Entrega pendiente creada ID:", idEntrega);
-
-    // 5. Registrar TODOS los lentes en la MISMA entrega Y DESCONTAR STOCK
-    if (lentes && lentes.length > 0) {
-      console.log(`📝 Registrando ${lentes.length} lentes...`);
-
-      for (let i = 0; i < lentes.length; i++) {
-        const lente = lentes[i];
-        console.log(`📝 Lente ${i + 1}:`, lente.tipo);
-
-        let idOrganico = null;
-        if (lente.materialId && lente.materialId !== "Sin material" && lente.materialId !== "") {
-          const organicoResult = await query(
-            `
-            SELECT id_organico FROM organico 
-            WHERE id_organico = $1 AND id_negocio = $2 AND estado = 'activo'
-            `,
-            [parseInt(lente.materialId), parseInt(negocioId)]
-          );
-          if (organicoResult.rows.length > 0) {
-            idOrganico = organicoResult.rows[0].id_organico;
-          }
-        }
-
-        let idMontura = null;
-        if (lente.frameId && lente.frameId !== "Sin montura" && lente.frameId !== "") {
-          idMontura = await materialDeTipo(lente.frameId, negocioId, "MONTURA");
-          if (idMontura) {
-            await moverStock({ idMaterial: idMontura, tiendaId, delta: -1, userId, motivo: "VENTA", idPedido });
-          }
-        }
-
-        // Franela y estuche se eligen al entregar (EntregaDetalleService), no al vender.
-        const idFranela = null;
-        const idEstuche = null;
-
-        const lenteResult = await query(
-          `
-          INSERT INTO lente (
-            id_organico,
-            id_montura,
-            id_franela,
-            id_estuche,
-            tipo_lente
-          ) VALUES ($1, $2, $3, $4, $5)
-          RETURNING id_lente
-          `,
-          [idOrganico, idMontura, idFranela, idEstuche, lente.tipo || "Lejos"]
-        );
-
-        const idLente = lenteResult.rows[0].id_lente;
-        console.log(`📝 Lente ${i + 1} creado ID:`, idLente);
-
-        await query(
-          `
-          INSERT INTO entrega_detalle_lente (
-            id_entrega_pendiente,
-            id_lente,
-            total
-          ) VALUES ($1, $2, $3)
-          `,
-          [idEntrega, idLente, parseFloat(lente.precioTotal || 0)]
-        );
-        console.log(`📝 Lente ${i + 1} asociado a entrega ${idEntrega}`);
-      }
-    }
-
-    // 6. Registrar TODOS los productos adicionales en la MISMA entrega Y DESCONTAR STOCK
-    if (productos && productos.length > 0) {
-      console.log(`📝 Registrando ${productos.length} productos adicionales...`);
-
-      for (const producto of productos) {
-        // Por id si llega; por nombre exacto (sin distinguir mayúsculas) si no.
-        const materialResult = await query(
-          `
-          SELECT m.id_material
-          FROM material m
-          WHERE m.id_negocio = $2
-            AND (($3::int IS NOT NULL AND m.id_material = $3) OR ($3::int IS NULL AND UPPER(m.nombre_material) = UPPER($1)))
-          LIMIT 1
-          `,
-          [producto.nombre || "", parseInt(negocioId), Number.isInteger(parseInt(producto.id)) ? parseInt(producto.id) : null]
-        );
-
-        let idMaterial = null;
-        if (materialResult.rows.length > 0) {
-          idMaterial = materialResult.rows[0].id_material;
-          const cantidad = producto.cantidad || 1;
-          await moverStock({ idMaterial, tiendaId, delta: -cantidad, userId, motivo: "VENTA", idPedido });
-        }
-
-        if (!idMaterial) {
-          throw new Error(`El producto "${producto.nombre}" ya no existe`);
-        }
-
-        if (idMaterial) {
-          await query(
-            `
-            INSERT INTO entrega_detalle_material (
-              id_entrega_pendiente,
-              id_material,
-              cantidad,
-              total
-            ) VALUES ($1, $2, $3, $4)
-            ON CONFLICT (id_entrega_pendiente, id_material) DO UPDATE
-            SET cantidad = entrega_detalle_material.cantidad + EXCLUDED.cantidad,
-                total = entrega_detalle_material.total + EXCLUDED.total
-            `,
-            [
-              idEntrega,
-              idMaterial,
-              producto.cantidad || 1,
-              parseFloat(producto.precio || 0) * (producto.cantidad || 1),
-            ]
-          );
-          console.log(`📝 Producto "${producto.nombre}" asociado a entrega ${idEntrega}`);
-        }
-      }
-    }
-
-    // 7. Registrar el pago en venta
-    if (montoPagado > 0) {
-      let metodoPagoDB = metodoPago;
-      let montoEfectivo = 0;
-      let montoQR = 0;
-
-      if (metodoPago === "Efectivo") {
-        montoEfectivo = parseFloat(montoPagado);
-      } else if (metodoPago === "QR") {
-        montoQR = parseFloat(montoPagado);
-      } else if (metodoPago === "Mixto") {
-        montoEfectivo = parseFloat(pagoEfectivo || 0);
-        montoQR = parseFloat(pagoQR || 0);
-      }
-
-      const ventaResult = await query(
-        `
-        INSERT INTO venta (
-          id_pedido,
-          id_usuario,
-          monto_pagado,
-          metodo_pago,
-          monto_efectivo,
-          monto_qr,
-          descripcion,
-          origen
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'VENTA')
-        RETURNING id_venta
-        `,
-        [
-          idPedido,
-          parseInt(userId),
-          parseFloat(montoPagado),
-          metodoPagoDB,
-          montoEfectivo,
-          montoQR,
-          `Venta registrada por ${username || "Sistema"}`,
-        ]
-      );
-
-      const idVenta = ventaResult.rows[0].id_venta;
-      console.log("📝 Venta registrada ID:", idVenta);
-
-      const saldoPendiente = parseFloat(total) - parseFloat(montoPagado);
-
-      // Un solo viaje: crea o actualiza el pago pendiente del pedido.
-      await query(
-        `INSERT INTO pago_pendiente (id_pedido, total, monto_pagado, saldo_pendiente, estado_pago)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (id_pedido) DO UPDATE
-           SET monto_pagado = EXCLUDED.monto_pagado,
-               saldo_pendiente = EXCLUDED.saldo_pendiente,
-               estado_pago = EXCLUDED.estado_pago`,
-        [idPedido, parseFloat(total), parseFloat(montoPagado), saldoPendiente, estadoPago]
-      );
-
-      if (montoEfectivo > 0) {
-        await registrarMovimientoCaja(tiendaId, userId, montoEfectivo, idVenta);
-      }
-    }
-
-    console.log(`✅ Venta completada con éxito. Pedido: ${codigoVentaFinal}`);
-
+    // Toda la venta en una sola llamada: la base hace pedido, lentes, stock, pago y caja
+    // en una transacción (antes eran ~20 consultas seguidas).
+    const { rows } = await query("SELECT fn_registrar_venta($1::jsonb) AS r", [JSON.stringify({
+      tiendaId: parseInt(tiendaId), negocioId: parseInt(negocioId), userId: parseInt(userId), username,
+      clientId: clientId ? parseInt(clientId) : null,
+      subtotal: Number(subtotal || 0), descuento: Number(descuento || 0), total, montoPagado,
+      metodoPago, efectivo: montoEfectivo, qr: montoQR, motivoDescuento: motivoDescuento || null,
+      medidas: medidas || null, guardarMedida: !!(medidas && clientId), intermedio,
+      observacion: observacion ? String(observacion) : null,
+      lentes: (lentes || []).map((l) => ({ tipo: l.tipo || "Lejos", materialId: l.materialId, frameId: l.frameId, precioTotal: Number(l.precioTotal || 0) })),
+      productos: (productos || []).map((p) => ({ id: p.id, nombre: p.nombre || "", cantidad: Number(p.cantidad ?? 1), precio: Number(p.precio || 0) })),
+    })]);
+    const r = rows[0].r;
     return {
-      idPedido,
-      codigoVenta: codigoVentaFinal,
-      estadoPago,
+      idPedido: r.idPedido,
+      codigoVenta: r.codigoVenta,
+      estadoPago: r.estadoPago,
       total,
-      tiendaCelular,
-      tiendaTelefonoFijo,
+      tiendaCelular: r.tiendaCelular,
+      tiendaTelefonoFijo: r.tiendaTelefonoFijo,
       intermedio,
     };
   } catch (error) {
-    console.error("Error en registrarVenta service:", error);
+    console.error("Error en registrarVenta service:", error.message);
     throw new Error(error.message || "Error al registrar la venta");
   }
-});
+};
 
 // ============================================
 // OBTENER VENTAS POR CLIENTE
