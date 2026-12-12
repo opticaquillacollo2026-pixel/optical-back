@@ -299,7 +299,8 @@ const getMovimientosStock = async (req, res) => {
       producto,
       usuario,
       searchTerm,
-      tiendaId 
+      tiendaId,
+      tipo
     } = req.query;
     
     const negocioId = req.user?.negocioId || null;
@@ -318,7 +319,8 @@ const getMovimientosStock = async (req, res) => {
       usuario: usuario || null,
       searchTerm: searchTerm || null,
       tiendaId: tiendaId || null,
-      negocioId: negocioId
+      negocioId: negocioId,
+      tipo: tipo || null
     };
 
     const result = await reportesService.getMovimientosStock(filtros);

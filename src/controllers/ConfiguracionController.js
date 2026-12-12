@@ -75,7 +75,7 @@ const actualizarTienda = async (req, res) => {
   try {
     const { id } = req.params;
     const userId = req.user.id_usuario;
-    const { telefono, ubicacion, countryCode } = req.body;
+    const { telefono, ubicacion, countryCode, telefonoFijo, celularesExtra } = req.body;
 
     if (!telefono || !ubicacion) {
       return res.status(400).json({
@@ -89,7 +89,9 @@ const actualizarTienda = async (req, res) => {
       userId,
       telefono,
       ubicacion,
-      countryCode
+      countryCode,
+      telefonoFijo,
+      celularesExtra
     });
 
     res.json({

@@ -2,6 +2,7 @@
 // Única implementación de "cobrar un pedido". La usan Pagos Pendientes,
 // Entregas Pendientes y la entrega con cobro simultáneo.
 const { query, withTransaction } = require("../../db");
+const { moverStock, materialDeTipo } = require("./stockService");
 
 // Los importes se comparan en centavos: 0.1 + 0.2 no es 0.3 en coma flotante.
 const centavos = (valor) => Math.round(Number(valor) * 100);
@@ -67,7 +68,7 @@ const bloquearEntrega = async (idEntrega, negocioId) => {
   return rows[0];
 };
 
-const registrarPagoPedido = (idEntrega, pagoData, registradoPor, { negocioId, userId }) =>
+const registrarPagoPedido = (idEntrega, pagoData, registradoPor, { negocioId, userId }, origen = "ABONO") =>
   withTransaction(async () => {
     const pago = validarPago(pagoData);
     const pedido = await bloquearEntrega(idEntrega, negocioId);
@@ -90,12 +91,12 @@ const registrarPagoPedido = (idEntrega, pagoData, registradoPor, { negocioId, us
 
     const venta = await query(
       `INSERT INTO venta (
-         id_pedido, id_usuario, monto_pagado, metodo_pago, monto_efectivo, monto_qr, descripcion
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         id_pedido, id_usuario, monto_pagado, metodo_pago, monto_efectivo, monto_qr, descripcion, origen
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING id_venta`,
       [
         pedido.id_pedido, parseInt(userId), pago.monto / 100, pago.metodo,
-        pago.efectivo / 100, pago.qr / 100, `Pago registrado por ${registradoPor}`,
+        pago.efectivo / 100, pago.qr / 100, `Pago registrado por ${registradoPor}`, origen,
       ]
     );
 
@@ -122,8 +123,12 @@ const registrarPagoPedido = (idEntrega, pagoData, registradoPor, { negocioId, us
     }
   });
 
-/** Marca como entregado y, si llega `pago`, lo cobra en la misma transacción. */
-const entregarPedido = (idEntrega, userInfo, pago = null) =>
+/**
+ * Marca como entregado. Si llega `pago`, lo cobra en la misma transacción.
+ * `accesorios`: [{ idLente, franelaId, estucheId }]; se guardan en cada lente
+ * y se descuentan del stock al entregar (no al vender).
+ */
+const entregarPedido = (idEntrega, userInfo, pago = null, accesorios = []) =>
   withTransaction(async () => {
     const entrega = await bloquearEntrega(idEntrega, userInfo.negocioId);
     if (entrega.estado_entrega === "Entregado") {
@@ -131,7 +136,36 @@ const entregarPedido = (idEntrega, userInfo, pago = null) =>
     }
 
     if (pago) {
-      await registrarPagoPedido(idEntrega, pago, userInfo.username || "Usuario", userInfo);
+      await registrarPagoPedido(idEntrega, pago, userInfo.username || "Usuario", userInfo, "ENTREGA");
+    }
+
+    for (const a of Array.isArray(accesorios) ? accesorios : []) {
+      const idLente = parseInt(a?.idLente);
+      if (!Number.isInteger(idLente)) continue;
+      const lente = await query(
+        `SELECT l.id_lente, l.id_franela, l.id_estuche
+         FROM lente l
+         INNER JOIN entrega_detalle_lente edl ON edl.id_lente = l.id_lente
+         WHERE l.id_lente = $1 AND edl.id_entrega_pendiente = $2
+         FOR UPDATE OF l`,
+        [idLente, entrega.id_entrega_pendiente]
+      );
+      if (lente.rows.length === 0) throw new Error("El lente no pertenece a esta entrega");
+
+      const piezas = [
+        ["FRANELA", "id_franela", a.franelaId],
+        ["ESTUCHE", "id_estuche", a.estucheId],
+      ];
+      for (const [tipo, columna, valor] of piezas) {
+        if (!valor || lente.rows[0][columna]) continue; // vacío o ya asignado (ventas antiguas)
+        const idMaterial = await materialDeTipo(valor, userInfo.negocioId, tipo);
+        if (!idMaterial) throw new Error(`${tipo === "FRANELA" ? "La franela" : "El estuche"} elegido no existe`);
+        await query(`UPDATE lente SET ${columna} = $1 WHERE id_lente = $2`, [idMaterial, idLente]);
+        await moverStock({
+          idMaterial, tiendaId: entrega.id_tienda, delta: -1, userId: userInfo.userId,
+          motivo: "ENTREGA", idPedido: entrega.id_pedido,
+        });
+      }
     }
 
     await query(

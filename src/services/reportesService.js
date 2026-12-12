@@ -572,7 +572,7 @@ const getMetodosPago = async (filtros) => {
  */
 const getMovimientosStock = async (filtros) => {
   try {
-    const { tiendaId, negocioId, producto, usuario, searchTerm } = filtros;
+    const { tiendaId, negocioId, producto, usuario, searchTerm, tipo } = filtros;
     const { whereClauses, params, paramCount } = buildStockDateFilters(filtros);
 
     let queryText = `
@@ -584,8 +584,13 @@ const getMovimientosStock = async (filtros) => {
         ms.cantidad_anterior as stock_anterior,
         ms.cantidad_nueva as stock_nuevo,
         u.usuario as usuario,
-        t.nombre_tienda as sucursal
+        t.nombre_tienda as sucursal,
+        ms.tipo,
+        ms.motivo,
+        ms.descripcion,
+        p.codigo_pedido
       FROM movimientos_stock ms
+      LEFT JOIN pedido p ON p.id_pedido = ms.id_pedido
       INNER JOIN material_tienda mt ON ms.id_material_tienda = mt.id_material_tienda
       INNER JOIN material m ON mt.id_material = m.id_material
       INNER JOIN tienda t ON mt.id_tienda = t.id_tienda
@@ -624,6 +629,13 @@ const getMovimientosStock = async (filtros) => {
       currentParam++;
     }
 
+    // Entradas o salidas
+    if (tipo === 'ENTRADA' || tipo === 'SALIDA') {
+      queryText += ` AND ms.tipo = $${currentParam}`;
+      params.push(tipo);
+      currentParam++;
+    }
+
     if (searchTerm) {
       queryText += ` AND (m.nombre_material ILIKE $${currentParam} OR u.usuario ILIKE $${currentParam} OR t.nombre_tienda ILIKE $${currentParam})`;
       params.push(`%${searchTerm}%`);
@@ -631,8 +643,8 @@ const getMovimientosStock = async (filtros) => {
     }
 
     queryText += `
-      ORDER BY ms.fecha_movimiento DESC
-      LIMIT 100
+      ORDER BY ms.fecha_movimiento DESC, ms.id_movimiento_stock DESC
+      LIMIT 2000
     `;
 
     const result = await query(queryText, params);
@@ -645,7 +657,11 @@ const getMovimientosStock = async (filtros) => {
       stockAnterior: parseInt(row.stock_anterior || 0),
       stockNuevo: parseInt(row.stock_nuevo || 0),
       usuario: row.usuario || 'admin',
-      sucursal: row.sucursal || 'Sin sucursal'
+      sucursal: row.sucursal || 'Sin sucursal',
+      tipo: row.tipo || (parseInt(row.cantidad || 0) >= 0 ? 'ENTRADA' : 'SALIDA'),
+      motivo: row.motivo || 'AJUSTE',
+      descripcion: row.descripcion || '',
+      codigoPedido: row.codigo_pedido || ''
     }));
   } catch (error) {
     console.error("Error en getMovimientosStock service:", error);

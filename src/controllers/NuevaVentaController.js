@@ -372,7 +372,9 @@ const registrarVenta = async (req, res) => {
         codigoVenta: result.codigoVenta,
         estadoPago: result.estadoPago,
         total: result.total,
-        tiendaCelular: result.tiendaCelular
+        tiendaCelular: result.tiendaCelular,
+        tiendaTelefonoFijo: result.tiendaTelefonoFijo,
+        intermedio: result.intermedio
       }
     });
   } catch (error) {

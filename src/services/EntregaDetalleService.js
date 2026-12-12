@@ -24,7 +24,7 @@ const agregarDetalles = async (filas) => {
   const pedidos = filas.map((f) => f.id_pedido);
   const personas = [...new Set(filas.map((f) => f.id_persona))];
 
-  const [pagos, medidas, lentes] = await Promise.all([
+  const [pagos, medidas, lentes, pedidosInfo] = await Promise.all([
     query(
       `SELECT v.id_pedido, v.monto_pagado AS monto, v.metodo_pago AS metodo,
               v.monto_efectivo, v.monto_qr, v.fecha_hora AS fecha, u.usuario AS registrado_por
@@ -48,8 +48,9 @@ const agregarDetalles = async (filas) => {
       [personas]
     ),
     query(
-      `SELECT DISTINCT ON (ep.id_pedido)
-         ep.id_pedido, l.tipo_lente, o.nombre_organico,
+      `SELECT
+         ep.id_pedido, l.id_lente, l.tipo_lente, o.nombre_organico,
+         l.id_montura, l.id_franela, l.id_estuche,
          m.nombre_material AS nombre_montura,
          m2.nombre_material AS franela_nombre,
          m3.nombre_material AS estuche_nombre,
@@ -65,6 +66,15 @@ const agregarDetalles = async (filas) => {
        ORDER BY ep.id_pedido, edl.id_entrega_detalle_lente`,
       [pedidos]
     ),
+    // Medidas e indicaciones guardadas en la propia venta, y teléfonos de la tienda.
+    query(
+      `SELECT p.id_pedido, p.medidas AS medidas_venta, p.intermedio, p.observacion,
+              p.sub_total, p.descuento, p.motivo_descripcion,
+              t.telefono_fijo AS tienda_telefono_fijo, t.celulares_extra AS tienda_celulares_extra
+       FROM pedido p INNER JOIN tienda t ON t.id_tienda = p.id_tienda
+       WHERE p.id_pedido = ANY($1::int[])`,
+      [pedidos]
+    ),
   ]);
 
   const pagosPorPedido = new Map();
@@ -73,14 +83,55 @@ const agregarDetalles = async (filas) => {
     pagosPorPedido.get(row.id_pedido).push(mapPago(row));
   }
   const medidaPorPersona = new Map(medidas.rows.map((r) => [r.id_persona, r]));
-  const lentePorPedido = new Map(lentes.rows.map((r) => [r.id_pedido, r]));
+  const lentesPorPedido = new Map();
+  for (const r of lentes.rows) {
+    if (!lentesPorPedido.has(r.id_pedido)) lentesPorPedido.set(r.id_pedido, []);
+    lentesPorPedido.get(r.id_pedido).push(r);
+  }
+  const infoPorPedido = new Map(pedidosInfo.rows.map((r) => [r.id_pedido, r]));
 
   return filas.map((fila) => ({
     ...fila,
     ...(medidaPorPersona.get(fila.id_persona) || {}),
-    ...(lentePorPedido.get(fila.id_pedido) || {}),
+    // El primer lente se mantiene en la fila (campos usados por las listas).
+    ...((lentesPorPedido.get(fila.id_pedido) || [])[0] || {}),
+    ...(infoPorPedido.get(fila.id_pedido) || {}),
+    lentes_pedido: lentesPorPedido.get(fila.id_pedido) || [],
     pagos: pagosPorPedido.get(fila.id_pedido) || [],
   }));
 };
 
-module.exports = { agregarDetalles };
+/** Datos para imprimir y entregar: todos los lentes, medidas de la venta, intermedio y teléfonos. */
+const datosImpresion = (row) => ({
+  lentes: (row.lentes_pedido || []).map((l) => ({
+    id: String(l.id_lente),
+    tipo: l.tipo_lente || "Lejos",
+    organico: l.nombre_organico || "",
+    montura: l.nombre_montura || "",
+    franelaId: l.id_franela ? String(l.id_franela) : "",
+    estucheId: l.id_estuche ? String(l.id_estuche) : "",
+    franela: l.franela_nombre || "",
+    estuche: l.estuche_nombre || "",
+    total: parseFloat(l.total_lente || 0),
+  })),
+  intermedio: !!row.intermedio,
+  observacion: row.observacion || "",
+  subtotal: parseFloat(row.sub_total ?? row.total_pedido ?? 0),
+  descuento: parseFloat(row.descuento || 0),
+  motivoDescuento: row.motivo_descripcion || "",
+  tiendaTelefonoFijo: row.tienda_telefono_fijo || "",
+  tiendaCelularesExtra: Array.isArray(row.tienda_celulares_extra) ? row.tienda_celulares_extra : [],
+  ...(row.medidas_venta ? { medidas: normalizarMedidasVenta(row.medidas_venta) } : {}),
+});
+
+const ojo = (o) => ({ esfera: o?.esfera || "", cilindro: o?.cilindro || "", eje: o?.eje || "", av: "" });
+const normalizarMedidasVenta = (m) => ({
+  lejosDerecho: ojo(m.lejosDerecho),
+  lejosIzquierdo: ojo(m.lejosIzquierdo),
+  cercaDerecho: ojo(m.cercaDerecho),
+  cercaIzquierdo: ojo(m.cercaIzquierdo),
+  dip: m.dip || "",
+  add: m.add || "",
+});
+
+module.exports = { agregarDetalles, datosImpresion, normalizarMedidasVenta };

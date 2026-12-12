@@ -1,6 +1,6 @@
 // src/services/EntregasPendientesService.js
 const { query, withTransaction } = require("../../db");
-const { agregarDetalles } = require("./EntregaDetalleService");
+const { agregarDetalles, datosImpresion } = require("./EntregaDetalleService");
 const { registrarPagoPedido, entregarPedido } = require("./PagoPedidoService");
 
 // ============================================
@@ -64,7 +64,8 @@ const mapEntregaToFrontend = (row, pagos = []) => {
     tiendaNombre: row.nombre_tienda || "",
     tiendaCelular: row.tienda_celular || "",
     medidas: medidas,
-    accesorios: accesorios
+    accesorios: accesorios,
+    ...datosImpresion(row),
   };
 };
 
@@ -403,43 +404,8 @@ const getEntregaById = async (id, userInfo) => {
       return null;
     }
 
-    const row = result.rows[0];
-    const pagos = await getPagosByEntregaId(row.id_pedido);
-
-    // ✅ CAMBIO: obtener medida más reciente del cliente
-    const medidas = await getMedidaMasRecienteByClienteId(row.id_persona);
-
-    const lenteResult = await query(
-      `
-      SELECT 
-        l.tipo_lente,
-        o.nombre_organico,
-        m.nombre_material as nombre_montura,
-        m2.nombre_material as franela_nombre,
-        m3.nombre_material as estuche_nombre,
-        edl.total as total_lente
-      FROM entrega_detalle_lente edl
-      INNER JOIN lente l ON edl.id_lente = l.id_lente
-      INNER JOIN entrega_pendiente ep ON edl.id_entrega_pendiente = ep.id_entrega_pendiente
-      LEFT JOIN organico o ON l.id_organico = o.id_organico
-      LEFT JOIN material m ON l.id_montura = m.id_material
-      LEFT JOIN material m2 ON l.id_franela = m2.id_material
-      LEFT JOIN material m3 ON l.id_estuche = m3.id_material
-      WHERE ep.id_pedido = $1
-      LIMIT 1
-      `,
-      [row.id_pedido]
-    );
-
-    const lenteInfo = lenteResult.rows[0] || {};
-    const entregaData = {
-      ...row,
-      ...(medidas || {}),
-      ...lenteInfo,
-      pagos: pagos
-    };
-
-    return mapEntregaToFrontend(entregaData, pagos);
+    const [row] = await agregarDetalles(result.rows);
+    return mapEntregaToFrontend(row, row.pagos);
   } catch (error) {
     console.error("Error en getEntregaById service:", error);
     return null;
@@ -652,7 +618,7 @@ const crearEntrega = (data, userInfo) => withTransaction(async () => {
         id_estuche,
         tipo_lente
       ) VALUES (
-        (SELECT id_organico FROM organico WHERE nombre_organico = $1 AND id_negocio = $2 LIMIT 1),
+        (SELECT id_organico FROM organico WHERE UPPER(nombre_organico) = UPPER($1) AND id_negocio = $2 LIMIT 1),
         (SELECT id_material FROM material WHERE nombre_material = $3 AND id_negocio = $2 LIMIT 1),
         (SELECT id_material FROM material WHERE nombre_material = $4 AND id_negocio = $2 LIMIT 1),
         (SELECT id_material FROM material WHERE nombre_material = $5 AND id_negocio = $2 LIMIT 1),
@@ -777,11 +743,11 @@ const actualizarEntrega = async (id, data, userInfo) => {
 // PATCH - MARCAR ENTREGA COMO ENTREGADA
 // ============================================
 
-const marcarEntregado = async (id, userInfo, pago = null) => {
+const marcarEntregado = async (id, userInfo, pago = null, accesorios = []) => {
   if (!userInfo.negocioId) {
     throw new Error("ID de negocio requerido");
   }
-  await entregarPedido(id, userInfo, pago);
+  await entregarPedido(id, userInfo, pago, accesorios);
   return await getEntregaById(id, userInfo);
 };
 

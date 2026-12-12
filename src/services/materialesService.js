@@ -83,7 +83,7 @@ const getMateriales = async (filtros) => {
 
     if (tipo) {
       paramCount++;
-      queryText += ` AND tm.nombre_tipo_material = $${paramCount}`;
+      queryText += ` AND UPPER(tm.nombre_tipo_material) = UPPER($${paramCount})`;
       params.push(tipo);
     }
 
@@ -192,7 +192,7 @@ const createMaterial = (data, negocioId) => withTransaction(async () => {
 
     // Obtener el tipo de material (debe existir)
     const tipoMaterialResult = await query(
-      'SELECT id_tipo_material FROM tipo_material WHERE nombre_tipo_material = $1 AND (id_negocio IS NULL OR id_negocio = $2)',
+      'SELECT id_tipo_material FROM tipo_material WHERE UPPER(nombre_tipo_material) = UPPER($1) AND (id_negocio IS NULL OR id_negocio = $2)',
       [tipo, negocioIdNum]
     );
 
@@ -251,6 +251,7 @@ const createMaterial = (data, negocioId) => withTransaction(async () => {
     return await getMaterialById(idMaterial, negocioId);
   } catch (error) {
     console.error("Error en createMaterial service:", error);
+    if (error.code === "23505") throw new Error("Ya existe un producto con ese nombre y tipo");
     throw new Error(error.message || "Error al crear el material");
   }
 });
@@ -278,7 +279,7 @@ const updateMaterial = (id, data, negocioId) => withTransaction(async () => {
 
     if (tipo && tipo !== existing.tipo) {
       const tipoMaterialResult = await query(
-        'SELECT id_tipo_material FROM tipo_material WHERE nombre_tipo_material = $1 AND (id_negocio IS NULL OR id_negocio = $2)',
+        'SELECT id_tipo_material FROM tipo_material WHERE UPPER(nombre_tipo_material) = UPPER($1) AND (id_negocio IS NULL OR id_negocio = $2)',
         [tipo, negocioIdNum]
       );
 
@@ -498,7 +499,7 @@ const deleteMaterial = (id, negocioId) => withTransaction(async () => {
 /**
  * Registrar un movimiento de stock en la tabla movimientos_stock
  */
-const registrarMovimientoStock = async (idMaterialTienda, idUsuario, cantidadAnterior, cantidadNueva, cantidadModificada) => {
+const registrarMovimientoStock = async (idMaterialTienda, idUsuario, cantidadAnterior, cantidadNueva, cantidadModificada, motivo = "AJUSTE") => {
   try {
     await query(
       `
@@ -507,10 +508,11 @@ const registrarMovimientoStock = async (idMaterialTienda, idUsuario, cantidadAnt
         id_usuario,
         cantidad_anterior,
         cantidad_nueva,
-        cantidad_modificada
-      ) VALUES ($1, $2, $3, $4, $5)
+        cantidad_modificada,
+        motivo
+      ) VALUES ($1, $2, $3, $4, $5, $6)
       `,
-      [idMaterialTienda, idUsuario, cantidadAnterior, cantidadNueva, cantidadModificada]
+      [idMaterialTienda, idUsuario, cantidadAnterior, cantidadNueva, cantidadModificada, motivo]
     );
     console.log("✅ Movimiento de stock registrado correctamente");
   } catch (error) {
@@ -603,7 +605,8 @@ const addStock = (materialId, tiendaId, cantidad, negocioId, userId) => withTran
       userIdNum,
       stockAnterior,
       stockNuevo,
-      cantidad
+      cantidad,
+      "INGRESO"
     );
 
     return await getMaterialById(materialIdNum, negocioId);
@@ -721,7 +724,8 @@ const transferStock = (materialId, tiendaOrigen, tiendaDestino, cantidad, negoci
       userIdNum,
       stockOrigen,
       stockOrigen - cantidad,
-      -cantidad
+      -cantidad,
+      "TRANSFERENCIA"
     );
 
     // Registrar movimiento de entrada (destino)
@@ -730,7 +734,8 @@ const transferStock = (materialId, tiendaOrigen, tiendaDestino, cantidad, negoci
       userIdNum,
       stockDestinoAnterior,
       stockDestinoNuevo,
-      cantidad
+      cantidad,
+      "TRANSFERENCIA"
     );
 
     return await getMaterialById(materialIdNum, negocioId);
@@ -788,8 +793,8 @@ const createMaterialType = async (nombre, negocioId) => {
     }
 
     const existing = await query(
-      'SELECT id_tipo_material FROM tipo_material WHERE nombre_tipo_material = $1',
-      [nombre]
+      'SELECT id_tipo_material FROM tipo_material WHERE UPPER(BTRIM(nombre_tipo_material)) = UPPER(BTRIM($1)) AND (id_negocio IS NULL OR id_negocio = $2)',
+      [nombre, negocioIdNum]
     );
 
     if (existing.rows.length > 0) {
@@ -819,7 +824,7 @@ const updateMaterialType = async (oldName, newName, negocioId) => {
 
     const existing = await query(
       `SELECT id_tipo_material, es_sistema FROM tipo_material 
-       WHERE nombre_tipo_material = $1 AND (id_negocio IS NULL OR id_negocio = $2)`,
+       WHERE UPPER(nombre_tipo_material) = UPPER($1) AND (id_negocio IS NULL OR id_negocio = $2)`,
       [oldName, negocioIdNum]
     );
 
@@ -832,10 +837,10 @@ const updateMaterialType = async (oldName, newName, negocioId) => {
       throw new Error("No se pueden editar tipos de sistema");
     }
 
-    if (oldName !== newName) {
+    if (String(oldName).toUpperCase() !== String(newName).toUpperCase()) {
       const duplicate = await query(
-        'SELECT id_tipo_material FROM tipo_material WHERE nombre_tipo_material = $1',
-        [newName]
+        'SELECT id_tipo_material FROM tipo_material WHERE UPPER(BTRIM(nombre_tipo_material)) = UPPER(BTRIM($1)) AND (id_negocio IS NULL OR id_negocio = $2)',
+        [newName, negocioIdNum]
       );
 
       if (duplicate.rows.length > 0) {
@@ -844,8 +849,8 @@ const updateMaterialType = async (oldName, newName, negocioId) => {
     }
 
     await query(
-      'UPDATE tipo_material SET nombre_tipo_material = $1 WHERE nombre_tipo_material = $2',
-      [newName, oldName]
+      'UPDATE tipo_material SET nombre_tipo_material = $1 WHERE id_tipo_material = $2',
+      [newName, tipo.id_tipo_material]
     );
 
     return await getMaterialTypes(negocioId);
@@ -866,7 +871,7 @@ const deleteMaterialType = async (nombre, negocioId) => {
 
     const existing = await query(
       `SELECT id_tipo_material, es_sistema FROM tipo_material 
-       WHERE nombre_tipo_material = $1 AND (id_negocio IS NULL OR id_negocio = $2)`,
+       WHERE UPPER(nombre_tipo_material) = UPPER($1) AND (id_negocio IS NULL OR id_negocio = $2)`,
       [nombre, negocioIdNum]
     );
 
@@ -930,7 +935,7 @@ const getMaterialStats = async (negocioId) => {
       SELECT COUNT(*) as total 
       FROM material m
       INNER JOIN tipo_material tm ON m.id_tipo_material = tm.id_tipo_material
-      WHERE m.id_negocio = $1 AND tm.nombre_tipo_material = 'Montura'
+      WHERE m.id_negocio = $1 AND UPPER(tm.nombre_tipo_material) = 'MONTURA'
       `,
       [negocioIdNum]
     );

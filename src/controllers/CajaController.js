@@ -1,5 +1,7 @@
 // src/controllers/cajaController.js
 const cajaService = require("../services/CajaService");
+const arqueoService = require("../services/ArqueoService");
+const { verificarTiendas } = require("../middleware/tenantmiddleware");
 
 /**
  * Obtener estado actual de la caja
@@ -310,7 +312,7 @@ const abrirCaja = async (req, res) => {
  */
 const cerrarCaja = async (req, res) => {
   try {
-    const { monto, tiendaId } = req.body;
+    const { monto, tiendaId, cierreDelDia, efectivoEntregado, motivoDiferencia } = req.body;
     const userId = req.user?.id_usuario;
     const username = req.user?.usuario || "admin";
 
@@ -333,7 +335,8 @@ const cerrarCaja = async (req, res) => {
       });
     }
 
-    if (monto === undefined || monto === null || monto < 0) {
+    // En el cierre del día el monto lo da el efectivo contado (arqueo).
+    if (!cierreDelDia && (monto === undefined || monto === null || monto < 0)) {
       return res.status(400).json({
         success: false,
         message: "El monto de cierre es requerido y debe ser mayor o igual a 0"
@@ -344,12 +347,16 @@ const cerrarCaja = async (req, res) => {
       monto,
       tiendaId,
       userId,
-      username
+      username,
+      cierreDelDia: !!cierreDelDia,
+      efectivoEntregado,
+      motivoDiferencia
     });
 
     res.json({
       success: true,
       message: "Caja cerrada exitosamente",
+      arqueo: result.arqueo,
       caja: result.caja,
       movimiento: result.movimiento
     });
@@ -389,7 +396,48 @@ const getTiposMovimiento = async (req, res) => {
   }
 };
 
+// ============================================
+// ARQUEO
+// ============================================
+
+const esAdmin = (user) => ["Administrador", "Spider Admin"].includes(user?.rol_nombre);
+
+/** Arqueo de un día: el guardado si existe, o el cálculo. Solo el administrador ve otros días. */
+const getArqueo = async (req, res) => {
+  try {
+    const { tiendaId, fecha } = req.query;
+    if (!tiendaId) return res.status(400).json({ success: false, message: "Tienda requerida" });
+    const hoy = await arqueoService.hoyBolivia();
+    if (fecha && fecha !== hoy && !esAdmin(req.user)) {
+      return res.status(403).json({ success: false, message: "Solo el administrador puede ver arqueos de otros días" });
+    }
+    const data = await arqueoService.arqueoDelDia(tiendaId, fecha || hoy);
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Error en getArqueo:", error);
+    res.status(400).json({ success: false, message: error.message || "Error al obtener el arqueo" });
+  }
+};
+
+const anularArqueo = async (req, res) => {
+  try {
+    if (!esAdmin(req.user)) {
+      return res.status(403).json({ success: false, message: "Solo el administrador puede anular un arqueo" });
+    }
+    const tienda = await arqueoService.tiendaDeArqueo(req.params.id);
+    if (!tienda) return res.status(404).json({ success: false, message: "Arqueo no encontrado" });
+    await verificarTiendas(req.user, [tienda]);
+    await arqueoService.anularArqueo(req.params.id, req.user.id_usuario, req.body?.motivo);
+    res.json({ success: true, message: "Arqueo anulado" });
+  } catch (error) {
+    console.error("Error en anularArqueo:", error);
+    res.status(error.status || 400).json({ success: false, message: error.message || "Error al anular el arqueo" });
+  }
+};
+
 module.exports = {
+  getArqueo,
+  anularArqueo,
   getEstado,
   getMovimientos,
   getTotalesHoy,

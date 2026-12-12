@@ -163,7 +163,7 @@ const createOrganico = (userId, userRole, data) => withTransaction(async () => {
     const checkDuplicateQuery = `
       SELECT id_organico 
       FROM organico 
-      WHERE nombre_organico = $1 AND id_negocio = $2 AND estado = 'activo'
+      WHERE UPPER(BTRIM(nombre_organico)) = UPPER(BTRIM($1)) AND id_negocio = $2 AND estado = 'activo'
     `;
 
     const duplicateResult = await query(checkDuplicateQuery, [nombre, negocioId]);
@@ -248,7 +248,7 @@ const updateOrganico = (userId, userRole, organicoId, data) => withTransaction(a
     const checkDuplicateQuery = `
       SELECT id_organico 
       FROM organico 
-      WHERE nombre_organico = $1 AND id_negocio = $2 AND estado = 'activo' AND id_organico != $3
+      WHERE UPPER(BTRIM(nombre_organico)) = UPPER(BTRIM($1)) AND id_negocio = $2 AND estado = 'activo' AND id_organico != $3
     `;
 
     const duplicateResult = await query(checkDuplicateQuery, [nombre, negocioId, organicoId]);

@@ -1,6 +1,7 @@
 // src/services/NuevaVentaService.js
 const { query, withTransaction } = require("../../db");
 const { centavos, ingresarEfectivo } = require("./PagoPedidoService");
+const { moverStock, materialDeTipo } = require("./stockService");
 
 // ============================================
 // BUSCAR ORGÁNICOS (FILTRADO POR TIPO Y GRADO)
@@ -241,64 +242,6 @@ const generarCodigoVenta = async (tiendaId) => {
 };
 
 // ============================================
-// DESCONTAR STOCK DE MATERIALES
-// ============================================
-
-const descontarStockMaterial = async (idMaterial, tiendaId, cantidad) => {
-  try {
-    const stockResult = await query(
-      `
-      SELECT stock, id_material_tienda
-      FROM material_tienda
-      WHERE id_material = $1 AND id_tienda = $2
-      FOR UPDATE
-      `,
-      [parseInt(idMaterial), parseInt(tiendaId)]
-    );
-
-    if (stockResult.rows.length === 0) {
-      // No hay registro → el material no se controla en esta tienda
-      console.log(`ℹ️ Material ${idMaterial} sin registro en tienda ${tiendaId}. No se controla stock.`);
-      return true;
-    }
-
-    const currentStock = stockResult.rows[0].stock;
-    
-    // Si el stock es null, significa que no se controla (aunque haya registro)
-    if (currentStock === null) {
-      console.log(`ℹ️ Material ${idMaterial} tiene stock NULL en tienda ${tiendaId}. No se controla stock.`);
-      return true;
-    }
-
-    const stockNum = parseInt(currentStock) || 0;
-    const idMaterialTienda = stockResult.rows[0].id_material_tienda;
-
-    if (stockNum < cantidad) {
-      throw new Error(
-        `Stock insuficiente para el material seleccionado (disponible: ${stockNum}, requerido: ${cantidad})`
-      );
-    }
-
-    const newStock = stockNum - cantidad;
-
-    await query(
-      `
-      UPDATE material_tienda
-      SET stock = $1
-      WHERE id_material_tienda = $2
-      `,
-      [newStock, idMaterialTienda]
-    );
-
-    console.log(`✅ Stock descontado: Material ${idMaterial}, Tienda ${tiendaId}, ${cantidad} unidades (${stockNum} → ${newStock})`);
-    return true;
-  } catch (error) {
-    console.error("Error descontando stock:", error);
-    throw new Error(error.message || `Error al descontar stock del material`);
-  }
-};
-
-// ============================================
 // REGISTRAR MOVIMIENTO EN CAJA
 // ============================================
 
@@ -443,7 +386,10 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
     medidas,
     lentes,
     productos,
+    observacion,
   } = ventaData;
+  // Intermedio: solo si se pidió y hay ADD (sin cerca no hay intermedio).
+  const intermedio = !!ventaData.intermedio && !!medidas && parseFloat(medidas.add) > 0;
 
   const total = Number(ventaData.total);
   const montoPagado = Number(ventaData.montoPagado || 0);
@@ -475,11 +421,12 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
     // Consultar el celular oficial de la tienda antes de registrar la venta.
     // Datos oficiales de la tienda para el ticket (no dependen del navegador).
     const tiendaContactoResult = await query(
-      `SELECT celular FROM tienda WHERE id_tienda = $1 AND id_negocio = $2`,
+      `SELECT celular, telefono_fijo FROM tienda WHERE id_tienda = $1 AND id_negocio = $2`,
       [parseInt(tiendaId), parseInt(negocioId)]
     );
     if (tiendaContactoResult.rows.length === 0) throw new Error("La tienda no pertenece a este negocio");
     const tiendaCelular = tiendaContactoResult.rows[0]?.celular || "";
+    const tiendaTelefonoFijo = tiendaContactoResult.rows[0]?.telefono_fijo || "";
 
     // 1. Generar código de venta
     const codigoVenta = await generarCodigoVenta(tiendaId);
@@ -514,8 +461,11 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
             descuento,
             total,
             estado_pago,
-            motivo_descripcion
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            motivo_descripcion,
+            medidas,
+            intermedio,
+            observacion
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
           RETURNING id_pedido
           `,
           [
@@ -527,6 +477,10 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
             parseFloat(total || 0),
             estadoPago,
             motivoDescuento || null,
+            // Medidas con las que se hizo esta venta (para reimprimir igual aunque cambien después).
+            lentes && lentes.length > 0 && medidas ? JSON.stringify(medidas) : null,
+            intermedio,
+            observacion ? String(observacion).trim().slice(0, 200) || null : null,
           ]
         ));
 
@@ -591,60 +545,15 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
 
         let idMontura = null;
         if (lente.frameId && lente.frameId !== "Sin montura" && lente.frameId !== "") {
-          const monturaResult = await query(
-            `
-            SELECT m.id_material 
-            FROM material m
-            INNER JOIN tipo_material tm ON m.id_tipo_material = tm.id_tipo_material
-            WHERE m.id_material = $1 
-              AND m.id_negocio = $2 
-              AND tm.nombre_tipo_material = 'Montura'
-            `,
-            [parseInt(lente.frameId), parseInt(negocioId)]
-          );
-          if (monturaResult.rows.length > 0) {
-            idMontura = monturaResult.rows[0].id_material;
-            await descontarStockMaterial(idMontura, tiendaId, 1);
+          idMontura = await materialDeTipo(lente.frameId, negocioId, "MONTURA");
+          if (idMontura) {
+            await moverStock({ idMaterial: idMontura, tiendaId, delta: -1, userId, motivo: "VENTA", idPedido });
           }
         }
 
-        let idFranela = null;
-        if (lente.franela && lente.franela !== "") {
-          const franelaResult = await query(
-            `
-            SELECT m.id_material 
-            FROM material m
-            INNER JOIN tipo_material tm ON m.id_tipo_material = tm.id_tipo_material
-            WHERE m.id_material = $1 
-              AND m.id_negocio = $2 
-              AND tm.nombre_tipo_material = 'Franela'
-            `,
-            [parseInt(lente.franela), parseInt(negocioId)]
-          );
-          if (franelaResult.rows.length > 0) {
-            idFranela = franelaResult.rows[0].id_material;
-            await descontarStockMaterial(idFranela, tiendaId, 1);
-          }
-        }
-
-        let idEstuche = null;
-        if (lente.estuche && lente.estuche !== "") {
-          const estucheResult = await query(
-            `
-            SELECT m.id_material 
-            FROM material m
-            INNER JOIN tipo_material tm ON m.id_tipo_material = tm.id_tipo_material
-            WHERE m.id_material = $1 
-              AND m.id_negocio = $2 
-              AND tm.nombre_tipo_material = 'Estuche'
-            `,
-            [parseInt(lente.estuche), parseInt(negocioId)]
-          );
-          if (estucheResult.rows.length > 0) {
-            idEstuche = estucheResult.rows[0].id_material;
-            await descontarStockMaterial(idEstuche, tiendaId, 1);
-          }
-        }
+        // Franela y estuche se eligen al entregar (EntregaDetalleService), no al vender.
+        const idFranela = null;
+        const idEstuche = null;
 
         const lenteResult = await query(
           `
@@ -682,25 +591,23 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
       console.log(`📝 Registrando ${productos.length} productos adicionales...`);
 
       for (const producto of productos) {
+        // Por id si llega; por nombre exacto (sin distinguir mayúsculas) si no.
         const materialResult = await query(
           `
-          SELECT m.id_material, mt.stock
+          SELECT m.id_material
           FROM material m
-          LEFT JOIN material_tienda mt 
-            ON m.id_material = mt.id_material 
-           AND mt.id_tienda = $3
-          WHERE m.nombre_material ILIKE $1 
-            AND m.id_negocio = $2 
+          WHERE m.id_negocio = $2
+            AND (($3::int IS NOT NULL AND m.id_material = $3) OR ($3::int IS NULL AND UPPER(m.nombre_material) = UPPER($1)))
           LIMIT 1
           `,
-          [producto.nombre, parseInt(negocioId), parseInt(tiendaId)]
+          [producto.nombre || "", parseInt(negocioId), Number.isInteger(parseInt(producto.id)) ? parseInt(producto.id) : null]
         );
 
         let idMaterial = null;
         if (materialResult.rows.length > 0) {
           idMaterial = materialResult.rows[0].id_material;
           const cantidad = producto.cantidad || 1;
-          await descontarStockMaterial(idMaterial, tiendaId, cantidad);
+          await moverStock({ idMaterial, tiendaId, delta: -cantidad, userId, motivo: "VENTA", idPedido });
         }
 
         if (!idMaterial) {
@@ -756,8 +663,9 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
           metodo_pago,
           monto_efectivo,
           monto_qr,
-          descripcion
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+          descripcion,
+          origen
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'VENTA')
         RETURNING id_venta
         `,
         [
@@ -822,6 +730,8 @@ const registrarVenta = (ventaData, userInfo) => withTransaction(async () => {
       estadoPago,
       total,
       tiendaCelular,
+      tiendaTelefonoFijo,
+      intermedio,
     };
   } catch (error) {
     console.error("Error en registrarVenta service:", error);
@@ -885,9 +795,9 @@ const getCatalogoVenta = async (negocioId) => {
       (SELECT COUNT(*) FROM organico o
         WHERE o.id_negocio = $1 AND o.estado = 'activo'
           AND EXISTS (SELECT 1 FROM rango_organico ro WHERE ro.id_organico = o.id_organico))::int AS organicos,
-      COUNT(*) FILTER (WHERE tm.nombre_tipo_material = 'Montura')::int AS montura,
-      COUNT(*) FILTER (WHERE tm.nombre_tipo_material = 'Franela')::int AS franela,
-      COUNT(*) FILTER (WHERE tm.nombre_tipo_material = 'Estuche')::int AS estuche
+      COUNT(*) FILTER (WHERE UPPER(tm.nombre_tipo_material) = 'MONTURA')::int AS montura,
+      COUNT(*) FILTER (WHERE UPPER(tm.nombre_tipo_material) = 'FRANELA')::int AS franela,
+      COUNT(*) FILTER (WHERE UPPER(tm.nombre_tipo_material) = 'ESTUCHE')::int AS estuche
     FROM material m
     INNER JOIN tipo_material tm ON m.id_tipo_material = tm.id_tipo_material
     WHERE m.id_negocio = $1

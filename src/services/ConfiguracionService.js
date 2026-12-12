@@ -77,6 +77,8 @@ const getTiendasAdmin = async (userId, userRole) => {
           t.id_tienda as id,
           t.nombre_tienda as nombre,
           t.celular as telefono,
+          t.telefono_fijo,
+          t.celulares_extra,
           t.ubicacion,
           t.logo,
           t.cant_usuarios as max_usuarios,
@@ -96,6 +98,8 @@ const getTiendasAdmin = async (userId, userRole) => {
           t.id_tienda as id,
           t.nombre_tienda as nombre,
           t.celular as telefono,
+          t.telefono_fijo,
+          t.celulares_extra,
           t.ubicacion,
           t.logo,
           t.cant_usuarios as max_usuarios,
@@ -119,6 +123,8 @@ const getTiendasAdmin = async (userId, userRole) => {
       id: String(row.id),
       nombre: row.nombre,
       telefono: row.telefono || "",
+      telefonoFijo: row.telefono_fijo || "",
+      celularesExtra: Array.isArray(row.celulares_extra) ? row.celulares_extra : [],
       ubicacion: row.ubicacion || "",
       logo: row.logo ? row.logo.toString('base64') : "", // <--- MODIFICADO: incluir logo
       maxUsuarios: row.max_usuarios || 1,
@@ -147,6 +153,8 @@ const getTiendaById = async (tiendaId, userId) => {
         t.id_tienda as id,
         t.nombre_tienda as nombre,
         t.celular as telefono,
+        t.telefono_fijo,
+        t.celulares_extra,
         t.ubicacion,
         t.logo,
         t.cant_usuarios as max_usuarios,
@@ -171,6 +179,8 @@ const getTiendaById = async (tiendaId, userId) => {
       id: String(row.id),
       nombre: row.nombre,
       telefono: row.telefono || "",
+      telefonoFijo: row.telefono_fijo || "",
+      celularesExtra: Array.isArray(row.celulares_extra) ? row.celulares_extra : [],
       ubicacion: row.ubicacion || "",
       logo: row.logo ? row.logo.toString('base64') : "",
       maxUsuarios: row.max_usuarios || 1,
@@ -186,7 +196,7 @@ const getTiendaById = async (tiendaId, userId) => {
 };
 
 // Actualizar tienda
-const actualizarTienda = async ({ tiendaId, userId, telefono, ubicacion, countryCode }) => {
+const actualizarTienda = async ({ tiendaId, userId, telefono, ubicacion, countryCode, telefonoFijo, celularesExtra }) => {
   try {
     // Verificar acceso
     const hasAccess = await verifyUserStoreAccess(userId, tiendaId);
@@ -199,17 +209,28 @@ const actualizarTienda = async ({ tiendaId, userId, telefono, ubicacion, country
 
     const queryStr = `
       UPDATE tienda
-      SET celular = $1, ubicacion = $2
+      SET celular = $1, ubicacion = $2,
+          telefono_fijo = COALESCE($4, telefono_fijo),
+          celulares_extra = COALESCE($5::jsonb, celulares_extra)
       WHERE id_tienda = $3 AND estado != 'eliminado'
       RETURNING 
         id_tienda as id,
         nombre_tienda as nombre,
         celular as telefono,
+        telefono_fijo,
+        celulares_extra,
         ubicacion,
         logo
     `;
 
-    const result = await query(queryStr, [telefonoCompleto, ubicacion, tiendaId]);
+    // Teléfono fijo y celulares adicionales: opcionales. Solo dígitos, espacios, + y -.
+    const limpiar = (v) => String(v ?? "").replace(/[^0-9+ -]/g, "").trim().slice(0, 20);
+    const fijo = telefonoFijo === undefined ? null : limpiar(telefonoFijo);
+    const extras = Array.isArray(celularesExtra)
+      ? JSON.stringify(celularesExtra.map(limpiar).filter(Boolean).slice(0, 5))
+      : null;
+
+    const result = await query(queryStr, [telefonoCompleto, ubicacion, tiendaId, fijo, extras]);
 
     if (result.rows.length === 0) {
       throw new Error("Tienda no encontrada");
@@ -219,6 +240,8 @@ const actualizarTienda = async ({ tiendaId, userId, telefono, ubicacion, country
       id: String(result.rows[0].id),
       nombre: result.rows[0].nombre,
       telefono: result.rows[0].telefono || "",
+      telefonoFijo: result.rows[0].telefono_fijo || "",
+      celularesExtra: result.rows[0].celulares_extra || [],
       ubicacion: result.rows[0].ubicacion || "",
       logo: result.rows[0].logo ? result.rows[0].logo.toString('base64') : ""
     };

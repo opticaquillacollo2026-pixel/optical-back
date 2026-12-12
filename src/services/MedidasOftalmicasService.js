@@ -277,12 +277,9 @@ const saveMedidas = async (data) => {
       throw new Error("ID de cliente inválido");
     }
 
-    // ✅ VALIDAR QUE ADD SEA OBLIGATORIO
-    if (!add || add === "+" || add === "-") {
-      throw new Error("El campo ADD es obligatorio para guardar las medidas");
-    }
-
-    const addNum = parseFloat(add);
+    // ADD es opcional: vacío significa que no hay medida de cerca.
+    const addVacio = add === undefined || add === null || String(add).trim() === "" || add === "+" || add === "-";
+    const addNum = addVacio ? 0 : parseFloat(add);
     if (isNaN(addNum)) {
       throw new Error("El valor de ADD no es válido");
     }

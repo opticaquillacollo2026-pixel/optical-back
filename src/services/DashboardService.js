@@ -71,8 +71,6 @@ const getDashboardStats = async (userId, userRole) => {
         AND p.fecha_pedido < (${INICIO_HOY_BOLIVIA} + INTERVAL '1 day')
         AND p.estado_pago != 'Pendiente'
     `;
-    const ventasHoyResult = await query(ventasHoyQuery, [tiendasIds]);
-    const ventasHoy = parseFloat(ventasHoyResult.rows[0]?.total || 0);
 
     // Obtener ventas de ayer
     const ventasAyerQuery = `
@@ -83,8 +81,6 @@ const getDashboardStats = async (userId, userRole) => {
         AND p.fecha_pedido < ${INICIO_HOY_BOLIVIA}
         AND p.estado_pago != 'Pendiente'
     `;
-    const ventasAyerResult = await query(ventasAyerQuery, [tiendasIds]);
-    const ventasAyer = parseFloat(ventasAyerResult.rows[0]?.total || 0);
 
     // Obtener productos con stock bajo (menor al mínimo)
     const bajoStockQuery = `
@@ -94,8 +90,6 @@ const getDashboardStats = async (userId, userRole) => {
         AND mt.stock < mt.stock_minimo
         AND mt.stock_minimo > 0
     `;
-    const bajoStockResult = await query(bajoStockQuery, [tiendasIds]);
-    const productosBajoStock = parseInt(bajoStockResult.rows[0]?.total || 0);
 
     // Obtener estado de caja (cualquier caja abierta en las tiendas)
     const cajaQuery = `
@@ -106,8 +100,6 @@ const getDashboardStats = async (userId, userRole) => {
           AND c.estado = 'abierta'
       ) as abierta
     `;
-    const cajaResult = await query(cajaQuery, [tiendasIds]);
-    const cajaAbierta = cajaResult.rows[0]?.abierta || false;
 
     // Obtener última venta
     const ultimaVentaQuery = `
@@ -124,7 +116,18 @@ const getDashboardStats = async (userId, userRole) => {
       ORDER BY p.fecha_pedido DESC
       LIMIT 1
     `;
-    const ultimaVentaResult = await query(ultimaVentaQuery, [tiendasIds]);
+
+    const [ventasHoyResult, ventasAyerResult, bajoStockResult, cajaResult, ultimaVentaResult] = await Promise.all([
+      query(ventasHoyQuery, [tiendasIds]),
+      query(ventasAyerQuery, [tiendasIds]),
+      query(bajoStockQuery, [tiendasIds]),
+      query(cajaQuery, [tiendasIds]),
+      query(ultimaVentaQuery, [tiendasIds]),
+    ]);
+    const ventasHoy = parseFloat(ventasHoyResult.rows[0]?.total || 0);
+    const ventasAyer = parseFloat(ventasAyerResult.rows[0]?.total || 0);
+    const productosBajoStock = parseInt(bajoStockResult.rows[0]?.total || 0);
+    const cajaAbierta = cajaResult.rows[0]?.abierta || false;
     const ultimaVenta = ultimaVentaResult.rows[0]?.ultima_venta || "Sin ventas";
 
     return {
@@ -260,7 +263,6 @@ const getDashboardStatsByStore = async (userId, userRole) => {
         AND p.estado_pago != 'Pendiente'
       GROUP BY p.id_tienda, t.nombre_tienda
     `;
-    const ventasHoyResult = await query(ventasHoyQuery, [tiendasIds]);
 
     // Obtener ventas de ayer por tienda
     const ventasAyerQuery = `
@@ -274,7 +276,6 @@ const getDashboardStatsByStore = async (userId, userRole) => {
         AND p.estado_pago != 'Pendiente'
       GROUP BY p.id_tienda
     `;
-    const ventasAyerResult = await query(ventasAyerQuery, [tiendasIds]);
 
     // Obtener stock bajo por tienda
     const bajoStockQuery = `
@@ -287,7 +288,6 @@ const getDashboardStatsByStore = async (userId, userRole) => {
         AND mt.stock_minimo > 0
       GROUP BY mt.id_tienda
     `;
-    const bajoStockResult = await query(bajoStockQuery, [tiendasIds]);
 
     // Obtener estado de caja por tienda
     const cajaQuery = `
@@ -297,7 +297,6 @@ const getDashboardStatsByStore = async (userId, userRole) => {
       FROM caja c
       WHERE c.id_tienda = ANY($1::int[])
     `;
-    const cajaResult = await query(cajaQuery, [tiendasIds]);
 
     // Obtener última venta por tienda
     const ultimaVentaQuery = `
@@ -314,7 +313,13 @@ const getDashboardStatsByStore = async (userId, userRole) => {
         AND p.estado_pago != 'Pendiente'
       ORDER BY p.id_tienda, p.fecha_pedido DESC
     `;
-    const ultimaVentaResult = await query(ultimaVentaQuery, [tiendasIds]);
+    const [ventasHoyResult, ventasAyerResult, bajoStockResult, cajaResult, ultimaVentaResult] = await Promise.all([
+      query(ventasHoyQuery, [tiendasIds]),
+      query(ventasAyerQuery, [tiendasIds]),
+      query(bajoStockQuery, [tiendasIds]),
+      query(cajaQuery, [tiendasIds]),
+      query(ultimaVentaQuery, [tiendasIds]),
+    ]);
 
     // Construir mapa de resultados
     const ventasHoyMap = {};

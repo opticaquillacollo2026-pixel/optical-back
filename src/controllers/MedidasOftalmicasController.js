@@ -137,13 +137,6 @@ const saveMedidas = async (req, res) => {
       });
     }
 
-    // ✅ Validar que ADD esté presente
-    if (!add || add === "+" || add === "-") {
-      return res.status(400).json({
-        success: false,
-        message: "El campo ADD es obligatorio para guardar las medidas",
-      });
-    }
 
     const result = await medidasOftalmicasService.saveMedidas({
       clientId,

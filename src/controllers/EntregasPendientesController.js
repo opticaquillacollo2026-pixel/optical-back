@@ -346,6 +346,8 @@ const marcarEntregado = async (req, res) => {
 
     // Opcional: cobrar en el mismo paso. Body: { pago: { monto, metodo, detalleMixto } }
     const pago = req.body?.pago || null;
+    // Franela y estuche por lente: [{ idLente, franelaId, estucheId }]
+    const accesorios = Array.isArray(req.body?.accesorios) ? req.body.accesorios : [];
 
     console.log("🔍 marcarEntregado - id:", id, "negocioId:", negocioId);
 
@@ -377,7 +379,7 @@ const marcarEntregado = async (req, res) => {
       });
     }
 
-    const entrega = await entregasPendientesService.marcarEntregado(id, userInfo, pago);
+    const entrega = await entregasPendientesService.marcarEntregado(id, userInfo, pago, accesorios);
 
     SocketService.notifyPendingDelivery({ id }, userInfo);
     if (pago) SocketService.notifyPendingPayment({ id }, userInfo);

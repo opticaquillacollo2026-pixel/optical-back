@@ -1,5 +1,6 @@
 // src/services/cajaService.js
 const { query, withTransaction } = require("../../db");
+const { crearArqueo } = require("./ArqueoService");
 
 /**
  * Obtener o crear UNA caja para una tienda (SOLO UNA POR TIENDA)
@@ -379,7 +380,7 @@ const abrirCaja = (data) => withTransaction(async () => {
  */
 const cerrarCaja = (data) => withTransaction(async () => {
   try {
-    const { monto, tiendaId, userId, username } = data;
+    const { monto, tiendaId, userId, username, cierreDelDia, efectivoEntregado, motivoDiferencia } = data;
 
     console.log("=== cerrarCaja Service ===");
     console.log("monto:", monto);
@@ -393,7 +394,11 @@ const cerrarCaja = (data) => withTransaction(async () => {
 
     const totalActual = parseFloat(caja.total);
 
-    if (Math.abs(monto - totalActual) > 0.01) {
+    // Cierre del día: el cajero cuenta el efectivo y queda el arqueo (la diferencia, con su motivo).
+    let arqueo = null;
+    if (cierreDelDia) {
+      arqueo = await crearArqueo({ tiendaId, userId, efectivoEntregado, motivoDiferencia });
+    } else if (Math.abs(monto - totalActual) > 0.01) {
       throw new Error(
         `El monto ingresado (${monto.toFixed(2)} Bs) no coincide con el total de la caja (${totalActual.toFixed(2)} Bs)`
       );
@@ -414,7 +419,8 @@ const cerrarCaja = (data) => withTransaction(async () => {
         userId,
         montoNuevo,
         montoAnterior,
-        monto
+        // En el cierre del día queda registrado el efectivo contado.
+        cierreDelDia ? arqueo.efectivoEntregado : monto
       ]
     );
 
@@ -426,6 +432,7 @@ const cerrarCaja = (data) => withTransaction(async () => {
     const row = result.rows[0];
 
     return {
+      arqueo,
       caja: {
         id_caja: caja.id_caja,
         total: montoNuevo,

@@ -1,6 +1,7 @@
 // src/services/HistorialVentasService.js
 const { query } = require("../../db");
 const { pool } = require("../../db");
+const { normalizarMedidasVenta } = require("./EntregaDetalleService");
 
 // ============================================
 // FUNCIONES DE UTILIDAD PARA FILTROS DE FECHA
@@ -119,9 +120,16 @@ const mapVentaToFrontend = (row) => {
     clientName: row.cliente_nombre || 'Cliente',
     clienteCelular: row.cliente_celular || '',
     tiendaCelular: row.tienda_celular || '',
+    tiendaTelefonoFijo: row.tienda_telefono_fijo || '',
+    tiendaNombre: row.nombre_tienda || '',
     tiendaId: row.id_tienda?.toString(),
     pagoEfectivo: parseFloat(row.monto_efectivo || 0),
     pagoQR: parseFloat(row.monto_qr || 0),
+    // Lo pagado en todo el pedido (a cuenta), para imprimir saldo y CANCELADO.
+    pagadoPedido: parseFloat(row.pagado_pedido ?? (Number(row.monto_efectivo || 0) + Number(row.monto_qr || 0))),
+    medidas: row.medidas_venta ? normalizarMedidasVenta(row.medidas_venta) : null,
+    intermedio: !!row.intermedio,
+    observacion: row.observacion || '',
     lentes: [],
     productosAdicionales: []
   };
@@ -170,6 +178,12 @@ const getVentas = async (filtros, userInfo) => {
         per.nombre || ' ' || per.apellido as cliente_nombre,
         per.celular as cliente_celular,
         t.celular as tienda_celular,
+        t.telefono_fijo as tienda_telefono_fijo,
+        t.nombre_tienda,
+        p.medidas as medidas_venta,
+        p.intermedio,
+        p.observacion,
+        (SELECT SUM(v3.monto_pagado) FROM venta v3 WHERE v3.id_pedido = p.id_pedido) as pagado_pedido,
         u.usuario
       FROM venta v
       INNER JOIN pedido p ON v.id_pedido = p.id_pedido
@@ -352,6 +366,12 @@ const getVentaById = async (id, userInfo) => {
         per.nombre || ' ' || per.apellido as cliente_nombre,
         per.celular as cliente_celular,
         t.celular as tienda_celular,
+        t.telefono_fijo as tienda_telefono_fijo,
+        t.nombre_tienda,
+        p.medidas as medidas_venta,
+        p.intermedio,
+        p.observacion,
+        (SELECT SUM(v3.monto_pagado) FROM venta v3 WHERE v3.id_pedido = p.id_pedido) as pagado_pedido,
         u.usuario
       FROM venta v
       INNER JOIN pedido p ON v.id_pedido = p.id_pedido
@@ -382,9 +402,15 @@ const getVentaById = async (id, userInfo) => {
       clientName: row.cliente_nombre || 'Cliente',
       clienteCelular: row.cliente_celular || '',
       tiendaCelular: row.tienda_celular || '',
+      tiendaTelefonoFijo: row.tienda_telefono_fijo || '',
+      tiendaNombre: row.nombre_tienda || '',
       tiendaId: row.id_tienda?.toString(),
       pagoEfectivo: parseFloat(row.monto_efectivo || 0),
       pagoQR: parseFloat(row.monto_qr || 0),
+      pagadoPedido: parseFloat(row.pagado_pedido || 0),
+      medidas: row.medidas_venta ? normalizarMedidasVenta(row.medidas_venta) : null,
+      intermedio: !!row.intermedio,
+      observacion: row.observacion || '',
       items: []
     };
 
@@ -992,9 +1018,10 @@ const reingresarStockMaterial = async (client, idMaterial, tiendaId, cantidad, u
       cantidad_anterior,
       cantidad_nueva,
       cantidad_modificada,
-      fecha_movimiento
+      fecha_movimiento,
+      motivo
     )
-    VALUES ($1, $2, $3, $4, $5, TIMEZONE('America/La_Paz', NOW()))
+    VALUES ($1, $2, $3, $4, $5, TIMEZONE('America/La_Paz', NOW()), 'ANULACION')
     `,
     [idMaterialTienda, userId, stockAnterior, stockNuevo, cantidad]
   );
