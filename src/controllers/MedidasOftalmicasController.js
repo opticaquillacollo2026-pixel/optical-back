@@ -124,6 +124,7 @@ const saveMedidas = async (req, res) => {
       dip,
       add,
       nota,
+      conservarFecha,
     } = req.body;
 
     console.log("=== Save Medidas Oftálmicas ===");
@@ -148,6 +149,7 @@ const saveMedidas = async (req, res) => {
       dip,
       add,
       nota,
+      conservarFecha: conservarFecha === true,
     });
 
     res.json({

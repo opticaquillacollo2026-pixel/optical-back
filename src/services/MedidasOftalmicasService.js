@@ -252,7 +252,8 @@ const calcularMedidasCerca = (lejosDerecho, lejosIzquierdo, addValue) => {
 
 /**
  * Guardar medidas oftálmicas de un cliente.
- * - Si `medidaId` viene: ACTUALIZA esa medida (y su fecha pasa a ser la actual)
+ * - Si `medidaId` viene: ACTUALIZA esa medida (y su fecha pasa a ser la actual,
+ *   salvo con `conservarFecha`, para corregir una medida sin moverla en el historial)
  * - Si no viene: CREA una nueva medida
  */
 const saveMedidas = async (data) => {
@@ -267,6 +268,7 @@ const saveMedidas = async (data) => {
       dip,
       add,
       nota,
+      conservarFecha,
     } = data;
 
     console.log("🔍 saveMedidas service - clientId:", clientId, "medidaId:", medidaId);
@@ -368,7 +370,7 @@ const saveMedidas = async (data) => {
           dip = $13,
           add_medida = $14,
           nota = $15,
-          fecha_medida = TIMEZONE('America/La_Paz', NOW())
+          fecha_medida = CASE WHEN $17::boolean THEN fecha_medida ELSE TIMEZONE('America/La_Paz', NOW()) END
         WHERE id_medida = $16
         `,
         [
@@ -388,6 +390,7 @@ const saveMedidas = async (data) => {
           medidas.add_medida,
           medidas.nota,
           id,
+          conservarFecha === true,
         ]
       );
 

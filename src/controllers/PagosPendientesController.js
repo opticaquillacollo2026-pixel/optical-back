@@ -1,5 +1,6 @@
 // src/controllers/PagosPendientesController.js
 const pagosPendientesService = require("../services/PagosPendientesService");
+const SocketService = require("../services/SocketService");
 
 // ============================================
 // GET - OBTENER ENTREGAS CON SALDO PENDIENTE
@@ -360,6 +361,8 @@ const registrarPago = async (req, res) => {
       registradoPor,
       userInfo
     );
+
+    SocketService.notifyPendingPayment({ id }, userInfo);
 
     res.json({
       success: true,

@@ -2,6 +2,7 @@
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
 const { query } = require('../../db');
+const { publicar, escuchar } = require('./puente');
 
 let io = null;
 
@@ -59,6 +60,9 @@ const initSocket = (server, allowedOrigins = []) => {
     });
   });
 
+  // Avisos de otros servidores (la web en Render y las PC con la app de escritorio).
+  escuchar(emitirLocal);
+
   console.log('✅ WebSocket Server inicializado');
   return io;
 };
@@ -74,7 +78,8 @@ const getIO = () => {
 };
 
 /**
- * Emite un evento a todos los clientes o a una sala específica
+ * Emite un evento a todos los clientes o a una sala específica, también a los
+ * conectados a otros servidores.
  * @param {string} event - Nombre del evento
  * @param {*} data - Datos a enviar
  * @param {Object} options - Opciones de emisión
@@ -83,6 +88,12 @@ const getIO = () => {
  * @param {string} options.tiendaId - ID de la tienda (opcional)
  */
 const emitEvent = (event, data, options = {}) => {
+  emitirLocal(event, data, options);
+  publicar(event, data, options);
+};
+
+/** Solo a los clientes conectados a este servidor. */
+const emitirLocal = (event, data, options = {}) => {
   try {
     const socketIO = getIO();
     
