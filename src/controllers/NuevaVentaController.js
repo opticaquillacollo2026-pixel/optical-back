@@ -300,6 +300,14 @@ const registrarVenta = async (req, res) => {
       });
     }
 
+    // A cuenta queda un saldo: tiene que estar a nombre de alguien.
+    if (!ventaData.clientId && ventaData.pagoACuenta && Number(ventaData.montoPagado || 0) < Number(ventaData.total)) {
+      return res.status(400).json({
+        success: false,
+        message: "Seleccione el cliente: el saldo queda pendiente a su nombre"
+      });
+    }
+
     // Si solo tiene productos, el cliente es opcional
     // Si no tiene cliente, creamos un cliente genérico "Venta sin cliente"
     if (!ventaData.clientId && tieneProductos && !tieneLentes) {

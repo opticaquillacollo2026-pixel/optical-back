@@ -407,10 +407,19 @@ const registrarVenta = async (ventaData, userInfo) => {
       throw new Error("La suma de QR y Efectivo no coincide con el monto pagado");
     }
   }
-  // Venta directa (sin lentes): se paga completa y se entrega en el momento.
+  for (const lente of lentes || []) {
+    // Solo montura: el cliente ya tiene sus orgánicos, se vende el marco.
+    if (lente.soloMontura && !lente.frameId) throw new Error("El lente de solo montura necesita una montura");
+    if (!lente.soloMontura && !lente.materialId) throw new Error("El lente no tiene orgánico seleccionado");
+  }
+  // Venta directa (sin lentes): se entrega en el momento y se paga completa,
+  // salvo que se registre a cuenta (el saldo queda en Pagos pendientes).
   const soloVentaDirecta = !(lentes && lentes.length > 0);
-  if (soloVentaDirecta && centavos(montoPagado) !== centavos(total)) {
+  if (soloVentaDirecta && !ventaData.pagoACuenta && centavos(montoPagado) !== centavos(total)) {
     throw new Error("La venta directa se paga completa");
+  }
+  if (soloVentaDirecta && ventaData.pagoACuenta && !(montoPagado > 0)) {
+    throw new Error("Ingrese el monto que deja a cuenta");
   }
   for (const producto of productos || []) {
     const cantidad = Number(producto.cantidad ?? 1);
@@ -431,7 +440,7 @@ const registrarVenta = async (ventaData, userInfo) => {
       metodoPago, efectivo: montoEfectivo, qr: montoQR, motivoDescuento: motivoDescuento || null,
       medidas: medidas || null, guardarMedida: !!(medidas && clientId), intermedio,
       observacion: observacion ? String(observacion) : null,
-      lentes: (lentes || []).map((l) => ({ tipo: l.tipo || "Lejos", materialId: l.materialId, frameId: l.frameId, precioTotal: Number(l.precioTotal || 0) })),
+      lentes: (lentes || []).map((l) => ({ tipo: l.tipo || "Lejos", materialId: l.soloMontura ? null : l.materialId, frameId: l.frameId, precioTotal: Number(l.precioTotal || 0) })),
       productos: (productos || []).map((p) => ({ id: p.id, nombre: p.nombre || "", cantidad: Number(p.cantidad ?? 1), precio: Number(p.precio || 0) })),
     })]);
     const r = rows[0].r;

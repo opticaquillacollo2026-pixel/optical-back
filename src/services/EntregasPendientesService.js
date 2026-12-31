@@ -48,7 +48,7 @@ const mapEntregaToFrontend = (row, pagos = []) => {
     clientName: `${row.nombre || ''} ${row.apellido || ''}`.trim() || "Cliente",
     clientPhone: row.celular || "",
     sistemaLente: row.tipo_lente || "Lejos",
-    materialName: row.nombre_organico || "Sin material",
+    materialName: row.nombre_organico || (row.nombre_montura ? "Solo montura" : "Sin material"),
     frameName: row.nombre_montura || "",
     total: parseFloat(row.total_pedido || 0),
     montoPagado: parseFloat(row.monto_pagado || 0),

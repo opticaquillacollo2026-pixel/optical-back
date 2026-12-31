@@ -303,7 +303,8 @@ const saveMedidas = async (data) => {
     const tieneCercaDerecho = cercaDerecho?.esfera && cercaDerecho.esfera !== "";
     const tieneCercaIzquierdo = cercaIzquierdo?.esfera && cercaIzquierdo.esfera !== "";
 
-    if (!tieneCercaDerecho || !tieneCercaIzquierdo) {
+    // Sin ADD no se calcula: cerca puede haberse escrito a mano (medida solo de cerca).
+    if (addNum > 0 && (!tieneCercaDerecho || !tieneCercaIzquierdo)) {
       const medidasCalculadas = calcularMedidasCerca(lejosDerecho, lejosIzquierdo, add);
       if (!tieneCercaDerecho) {
         finalCercaDerecho = medidasCalculadas.cercaDerecho;
